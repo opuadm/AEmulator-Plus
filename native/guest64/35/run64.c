@@ -1745,6 +1745,12 @@ static long trap2_base(long nr, long *a, void *uc, char **pbp) {
         return -ENOSYS;                                                                        // relative to another directory: not supported
     }
     case NR_ioctl:
+        if (a[1] == 0x8933 && a[2] && seq(g_exe, "/system/bin/netd") && seq((const char *)a[2], "eth0")) {
+            long result = S3(nr, a[0], a[1], a[2]);
+
+            if (result < 0) *(int *)(a[2] + 16) = 2;
+            return 0;
+        }
         if (((a[1] >> 8) & 0xff) == ASHMEM_MAGIC) return ashmem_ioctl((int)a[0], (u32)a[1], (u64)a[2]);
         if (((a[1] >> 8) & 0xff) == 'I' && is_ion_fd((int)a[0])) return ion_ioctl((u32)a[1], (u64)a[2]);
         if (((a[1] >> 8) & 0xff) == 'E' && is_input_fd((int)a[0])) return input_ioctl(input_kind((int)a[0]) - 1, (u32)a[1], (u64)a[2]);

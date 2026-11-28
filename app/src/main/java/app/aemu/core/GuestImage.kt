@@ -446,7 +446,7 @@ data class VmSettings(
                 soc = SocProfiles.clean(o.optString("soc", "")),
                 socCustom = SocSpec.fromJson(o.optJSONObject("socCustom")),
                 wifi = o.optBoolean("wifi", d.wifi),
-                wifiSsid = WifiEmu.cleanSsid(o.optString("wifiSsid", d.wifiSsid)).ifEmpty { WifiEmu.DEFAULT_SSID },
+                wifiSsid = WifiEmu.cleanSsid(o.optString("wifiSsid", d.wifiSsid), WifiEmu.LONG_SSID_MIN_API).ifEmpty { WifiEmu.DEFAULT_SSID },
                 wifiPassword = WifiEmu.cleanPassword(o.optString("wifiPassword", "")),
                 wifiAutoConnect = o.optBoolean("wifiAutoConnect", true),
                 wifiSpeed = WifiEmu.cleanSpeed(o.optString("wifiSpeed", "")),
@@ -498,7 +498,7 @@ data class WifiNetworkDef(val ssid: String = "", val password: String = "", val 
     fun toJson(): JSONObject = JSONObject().put("ssid", ssid).put("password", password).put("signal", signal).put("security", security.id).put("speed", speed).put("band", band.id).put("standard", standard.id)
     companion object {
         fun fromJson(o: JSONObject) = WifiNetworkDef(
-            WifiEmu.cleanSsid(o.optString("ssid", "")), WifiEmu.cleanPassword(o.optString("password", "")),
+            WifiEmu.cleanSsid(o.optString("ssid", ""), WifiEmu.LONG_SSID_MIN_API), WifiEmu.cleanPassword(o.optString("password", "")),
             o.optInt("signal", WifiEmu.MAX_BARS).coerceIn(1, WifiEmu.MAX_BARS),
             WifiSecurity.fromId(o.optString("security", ""), if (o.optString("password", "").isEmpty()) WifiSecurity.NONE else WifiSecurity.WPA2),
             WifiEmu.cleanSpeed(o.optString("speed", "")),

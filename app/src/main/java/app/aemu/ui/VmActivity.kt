@@ -1257,23 +1257,31 @@ open class VmActivity : ComponentActivity() {
 
     private fun sendSms(from: String, body: String) {
         thread {
-            // preferred: through the fake modem, the guest's telephony receives it like a real SMS (no shell, no `content` tool)
-            val num = from.trim()
+            val sender = from.trim()
             val t0 = System.currentTimeMillis()
-            if (vm.ril.deliverSms(num, body)) {
+            val cmd = "content insert --uri content://sms/inbox " +
+                "--bind address:s:${smsContentValue(sender)} --bind body:s:${smsContentValue(body)} " +
+                "--bind read:i:0 --bind date:l:$t0"
+            val out: String
+
+            if (vm.ril.deliverSms(sender, body)) {
                 toast(getString(R.string.m_sms_sent))
-                // some TouchWiz builds create the thread but never save the message: check after a grace period, store it ourselves
                 Thread.sleep(12_000)
-                SmsStore.ensureStored(vm.paths.root, num, body, t0, vm::log)
+                SmsStore.ensureStored(vm.paths.root, sender, body, t0, vm::log)
                 return@thread
             }
-            // telephony not up (or in "radio unavailable" mode): write into the SMS provider inbox instead
-            val cmd = "content insert --uri content://sms/inbox --bind address:s:${q(from)} --bind body:s:${q(body)} " +
-                "--bind read:i:0 --bind date:l:${System.currentTimeMillis()}"
-            val out = runCatching { vm.guestShell(cmd, 60_000) }.getOrElse { it.toString() }
-            toast(if (out.isBlank()) getString(R.string.m_sms_sent) else out.trim().take(200))
+            if (vm.img.api < 16) {
+                toast(getString(if (SmsStore.ensureStored(vm.paths.root, sender, body, t0, vm::log))
+                    R.string.m_sms_inbox_saved else R.string.m_failed))
+                return@thread
+            }
+            out = runCatching { vm.guestShell(cmd, 60_000) }.getOrElse { it.toString() }
+            toast(if (out.isBlank()) getString(R.string.m_sms_inbox_saved) else out.trim().take(200))
         }
     }
+
+    private fun smsContentValue(value: String): String =
+        q(if (vm.img.api >= 30) value.replace("\\", "\\\\").replace(":", "\\:") else value)
 
     @Composable
     private fun SmsDialog(onDone: () -> Unit) {
@@ -1283,7 +1291,10 @@ open class VmActivity : ComponentActivity() {
             title = { Text(stringResource(R.string.m_sms)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(from, { from = it }, label = { Text(stringResource(R.string.m_sms_from)) }, singleLine = true)
+                    OutlinedTextField(from, { from = it },
+                        label = { Text(stringResource(R.string.m_sms_from)) },
+                        supportingText = { Text(stringResource(R.string.m_sms_sender_hint)) },
+                        singleLine = true)
                     OutlinedTextField(body, { body = it }, label = { Text(stringResource(R.string.m_sms_body)) })
                 }
             },
@@ -1377,9 +1388,9 @@ open class VmActivity : ComponentActivity() {
                             Box {
                                 TextButton(onClick = { open = true }) { Text(NetworkType.label(net)) }
                                 DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                                    NetworkType.available(vm.img.api, vm.ril.cdma, vm.ril.lteOnCdma).forEach { e ->
+                                    NetworkType.available(vm.img.api, vm.ril.cdma, vm.ril.lteOnCdma, vm.ril.modernHal).forEach { e ->
                                         DropdownMenuItem(text = { Text(e.label) },
-                                            onClick = { open = false; net = e.tech; thread { vm.ril.setNetworkType(e.tech) } })
+                                            onClick = { open = false; net = e.tech; thread { vm.setReportedNetworkType(e.tech) } })
                                     }
                                 }
                             }

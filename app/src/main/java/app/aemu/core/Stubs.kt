@@ -39,13 +39,14 @@ class RilStub(
     val cdma: Boolean = false,
     /** CDMA on an LTE-on-CDMA firmware (voice 1x, data up to LTE, subscription from the SIM) */
     val lteOnCdma: Boolean = false,
+    val modernHal: Boolean = false,
 ) {
     @Volatile var answered = 0L
         private set
 
     private val server = UnixServer(paths.socket("rild"), "rild") { c -> serveOne(c) }
     /** the SIM as the modem reports it; blank settings resolve to the firmware's APN operator */
-    private val card: SimCards.Resolved by lazy { SimCards.resolve(sim, pickOperator()) }
+    private val card: SimCards.Resolved by lazy { SimCards.resolve(sim, SimApns.automaticOperator(paths.root)) }
     private val operator: Pair<String, String> get() = card.mcc to card.mnc
     private val simFiles: LegacySimIo.Files by lazy {
         LegacySimIo.Files(SimCards.efIccid(card.iccid), SimCards.efSpn(card.operator), SimCards.efMsisdn(card.number), SimCards.efAd(card.mnc))
@@ -72,14 +73,19 @@ class RilStub(
     }
 
     /** radio technology reported in the voice/data registration state (ServiceState.RIL_RADIO_TECHNOLOGY_*) */
-    @Volatile var networkType: Int = NetworkType.sanitize(networkType, api, cdma, lteOnCdma)
+    @Volatile var networkType: Int = NetworkType.sanitize(networkType, api, cdma, lteOnCdma, modernHal)
         private set
 
     /** Changes the reported network on the fly: telephony is told to poll the registration state again. False when telephony is not up. */
     fun setNetworkType(tech: Int): Boolean {
-        networkType = NetworkType.sanitize(tech, api, cdma, lteOnCdma)
-        val o = out ?: return false
-        unsol(o, UNSOL_RESPONSE_VOICE_NETWORK_STATE_CHANGED, ByteArray(0))
+        val next = NetworkType.sanitize(tech, api, cdma, lteOnCdma, modernHal)
+        val legacy = out
+
+        networkType = next
+        preferredNetwork = if (cdma) if (next == NetworkType.LTE) 8 else 4 else NetworkType.preferredMode(next)
+        if (modernHal && halSend("rat $next")) return true
+        if (legacy == null) return false
+        unsol(legacy, UNSOL_RESPONSE_VOICE_NETWORK_STATE_CHANGED, ByteArray(0))
         return true
     }
 
@@ -89,8 +95,9 @@ class RilStub(
         return buildString {
             append("sim=").append(if (sim.present) 1 else 0).append('\n')
             append("up=").append(if (registered) 1 else 0).append('\n')
-            append("rat=").append(voiceTech).append('\n')
+            append("rat=").append(networkType).append('\n')
             append("imsi=").append(card.imsi).append('\n')
+            append("iccid=").append(card.iccid).append('\n')
             append("mcc=").append(card.mcc).append('\n')
             append("mnc=").append(card.mnc).append('\n')
             append("numeric=").append(numeric).append('\n')
@@ -116,12 +123,19 @@ class RilStub(
     /** operator of the SIM as the guest sees it (MCC+MNC, name): the home operator of a plain CDMA phone */
     val operatorNumeric: String get() = card.mcc + card.mnc
     val operatorName: String get() = card.operator
+    internal val simIccid: String get() = card.iccid
+
+    fun ensureDataApn() {
+        if (sim.present) SimApns.ensureDefault(paths.root, api, card.mcc, card.mnc, log)
+    }
 
     private val meid: String by lazy { CdmaMode.meid(imei) }
     private val esn: String by lazy { CdmaMode.esn(meid) }
     /** RIL_REQUEST_CDMA_GET_SUBSCRIPTION_SOURCE: 0 = RUIM / SIM, 1 = modem NV. An LTE-on-CDMA phone takes the SIM, a plain one needs no card. */
     private val cdmaSubscriptionSource: Int get() = if (lteOnCdma) 0 else 1
-    @Volatile private var preferredNetwork: Int = if (this.networkType == NetworkType.LTE) 8 else 4   // LTE/CDMA/EV-DO, CDMA/EV-DO auto
+    @Volatile private var preferredNetwork: Int = if (cdma) {
+        if (this.networkType == NetworkType.LTE) 8 else 4
+    } else NetworkType.preferredMode(this.networkType)
     private val smsIds = java.util.concurrent.atomic.AtomicInteger((System.nanoTime() and 0x7fff).toInt())
     /** serial number of the next alert: every alert needs a new one or the guest drops it as a repeat */
     private val alertIds = java.util.concurrent.atomic.AtomicInteger((System.nanoTime() and 0x3ff).toInt())
@@ -131,11 +145,13 @@ class RilStub(
 
     private fun serveHal(c: LocalSocket) {
         val o = c.outputStream
+        val buf = ByteArray(256)
+        val ins = c.inputStream
+
         halOut = o
         log("radio: HAL service connected")
         try {
-            val buf = ByteArray(256)
-            val ins = c.inputStream
+            if (modernHal) halSend("rat $networkType")
             while (true) {
                 val n = try { ins.read(buf) } catch (e: Exception) { -1 }
                 if (n < 0) break
@@ -200,10 +216,15 @@ class RilStub(
 
     /** Incoming call from [number], like "gsm call" in the SDK emulator console. False when telephony is not up. */
     fun ring(number: String): Boolean {
-        val o = out ?: return halSend("ring " + number.filter { it.isDigit() || it == '+' }.ifEmpty { "0" })
-        call = number to CALL_INCOMING
-        unsol(o, UNSOL_RESPONSE_CALL_STATE_CHANGED, ByteArray(0))
-        unsol(o, UNSOL_CALL_RING, ByteArray(0))
+        val dial = number.filter { it.isDigit() || it == '+' }.ifEmpty { "0" }
+        val legacy = out
+
+        if (!sim.present && !cdma) return false
+        if (halSend("ring $dial")) return true
+        if (legacy == null) return false
+        call = dial to CALL_INCOMING
+        unsol(legacy, UNSOL_RESPONSE_CALL_STATE_CHANGED, ByteArray(0))
+        unsol(legacy, UNSOL_CALL_RING, ByteArray(0))
         return true
     }
 
@@ -213,9 +234,17 @@ class RilStub(
      * with no shell and no `content` tool. A CDMA modem delivers it as a CDMA message (see [CdmaSms]). False when telephony is not up.
      */
     fun deliverSms(from: String, body: String): Boolean {
-        val o = out ?: return !cdma && halSend("sms " + smsDeliverPdu(from, body))
-        if (cdma) unsol(o, UNSOL_RESPONSE_CDMA_NEW_SMS, CdmaSms.deliverParcel(from, body, smsIds.incrementAndGet()))
-        else unsol(o, UNSOL_RESPONSE_NEW_SMS, str(smsDeliverPdu(from, body)))
+        val o = out
+        val pdu: String
+
+        if (cdma) {
+            if (o == null || from.any { it !in '0'..'9' && it !in "+-*#(). " }) return false
+            unsol(o, UNSOL_RESPONSE_CDMA_NEW_SMS, CdmaSms.deliverParcel(from, body, smsIds.incrementAndGet()))
+            return true
+        }
+        pdu = smsDeliverPdu(from, body) ?: return false
+        if (o == null) return halSend("sms " + pdu)
+        unsol(o, UNSOL_RESPONSE_NEW_SMS, str(pdu))
         return true
     }
 
@@ -234,38 +263,56 @@ class RilStub(
         return true
     }
 
-    /** hex of SMSC (none) + SMS-DELIVER TPDU; GSM 7-bit when the text allows it, UCS-2 otherwise */
-    private fun smsDeliverPdu(from: String, body: String): String {
-        val sb = StringBuilder("00")                                  // no SMSC
-        sb.append("04")                                               // SMS-DELIVER, no more messages
+    private fun smsDeliverPdu(from: String, body: String): String? {
+        val sb = StringBuilder("0004")
         val num = from.trim()
-        val digits = num.filter { it.isDigit() }
-        if (digits.isNotEmpty() && num.all { it.isDigit() || it == '+' || it == '-' || it == ' ' }) {
+        val digits = num.filter { it in '0'..'9' }
+        val numeric = digits.isNotEmpty() && num.all { it in '0'..'9' || it in "+- " }
+        val name = if (numeric) "" else gsm7SenderSeptets(num) ?: return null
+        val text = body.ifEmpty { " " }
+        val gsm = text.all { it in GSM7_SAFE }
+        val now = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"))
+        val gsmText = if (gsm) text.take(160) else ""
+        val unicodeData = if (gsm) ByteArray(0) else text.take(70).toByteArray(Charsets.UTF_16BE)
+
+        if (numeric) {
             sb.append("%02X".format(digits.length.coerceAtMost(20)))
             sb.append(if (num.startsWith("+")) "91" else "81")
             sb.append(bcd(digits.take(20)))
-        } else {                                                      // alphanumeric sender
-            val name = num.take(11).map { if (it in GSM7_SAFE) it else '?' }.joinToString("")
-            val packed = gsm7Pack(name)
-            sb.append("%02X".format((name.length * 7 + 3) / 4)).append("D0").append(hex(packed))
+        } else {
+            sb.append("%02X".format((name.length * 7 + 3) / 4)).append("D0").append(hex(gsm7Pack(name)))
         }
-        sb.append("00")                                               // PID
-        val text = body.ifEmpty { " " }
-        val gsm = text.all { it in GSM7_SAFE }
-        sb.append(if (gsm) "00" else "08")                            // DCS
-        val now = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"))
+        sb.append("00")
+        sb.append(if (gsm) "00" else "08")
         sb.append(bcd("%02d%02d%02d%02d%02d%02d".format(now.get(java.util.Calendar.YEAR) % 100,
             now.get(java.util.Calendar.MONTH) + 1, now.get(java.util.Calendar.DAY_OF_MONTH),
             now.get(java.util.Calendar.HOUR_OF_DAY), now.get(java.util.Calendar.MINUTE), now.get(java.util.Calendar.SECOND))))
-        sb.append("00")                                               // timezone UTC
+        sb.append("00")
         if (gsm) {
-            val t = text.take(160)
-            sb.append("%02X".format(t.length)).append(hex(gsm7Pack(t)))
+            sb.append("%02X".format(gsmText.length)).append(hex(gsm7Pack(gsmText)))
         } else {
-            val ud = text.take(70).toByteArray(Charsets.UTF_16BE)
-            sb.append("%02X".format(ud.size)).append(hex(ud))
+            sb.append("%02X".format(unicodeData.size)).append(hex(unicodeData))
         }
         return sb.toString()
+    }
+
+    private fun gsm7SenderSeptets(sender: String): String? {
+        val septets = StringBuilder()
+        var code: Int
+        var extension: Int?
+
+        if (sender.isEmpty()) return null
+        for (character in sender) {
+            code = GSM7_ALPHABET.indexOf(character)
+            extension = GSM7_EXTENSIONS[character]
+            when {
+                code >= 0 && code != GSM7_ESCAPE -> septets.append(code.toChar())
+                extension != null -> septets.append(GSM7_ESCAPE.toChar()).append(extension.toChar())
+                else -> return null
+            }
+            if (septets.length > 11) return null
+        }
+        return septets.toString()
     }
 
     /** semi-octet BCD, nibbles swapped, padded with F */
@@ -396,7 +443,11 @@ class RilStub(
             RIL_REQUEST_BASEBAND_VERSION -> 0 to str(baseband)
             RIL_REQUEST_DEVICE_IDENTITY -> 0 to deviceIdentity()
             RIL_REQUEST_QUERY_NETWORK_SELECTION_MODE -> 0 to ints(0)
-            RIL_REQUEST_GET_PREFERRED_NETWORK_TYPE -> 0 to ints(0)
+            RIL_REQUEST_SET_PREFERRED_NETWORK_TYPE -> {
+                if (args.remaining() >= 8) preferredNetwork = args.getInt(args.position() + 4)
+                0 to ByteArray(0)
+            }
+            RIL_REQUEST_GET_PREFERRED_NETWORK_TYPE -> 0 to ints(preferredNetwork)
             RIL_REQUEST_GET_NEIGHBORING_CELL_IDS -> 0 to le(0)
             RIL_REQUEST_VOICE_RADIO_TECH -> 0 to ints(voiceTech)
             RIL_REQUEST_SMS_ACKNOWLEDGE -> 0 to ByteArray(0)
@@ -541,21 +592,6 @@ class RilStub(
         return b.toByteArray()
     }
 
-    /** First generic ("default") APN of the firmware; 310/260 as a last resort. */
-    private fun pickOperator(): Pair<String, String> = runCatching {
-        val xml = File(paths.root, "system/etc/apns-conf.xml").readText()
-        for (m in Regex("<apn\\b([^>]*)>", RegexOption.DOT_MATCHES_ALL).findAll(xml)) {
-            val a = m.groupValues[1]
-            fun attr(n: String) = Regex("\\b$n\\s*=\\s*\"([^\"]*)\"").find(a)?.groupValues?.get(1)
-            val mcc = attr("mcc") ?: continue
-            val mnc = attr("mnc") ?: continue
-            val type = attr("type")
-            if (attr("mvno_type") != null) continue
-            if (type == null || type.contains("default") || type == "*") return@runCatching mcc to mnc
-        }
-        null
-    }.getOrNull() ?: ("310" to "260")
-
     private fun unsol(o: OutputStream, code: Int, data: ByteArray) = runCatching { frame(o, le(1) + le(code) + data) }
 
     @Synchronized
@@ -592,6 +628,14 @@ class RilStub(
         private const val RIL_REQUEST_SMS_ACKNOWLEDGE = 37
         /** characters whose GSM 03.38 code equals ASCII, so packing needs no lookup table */
         private val GSM7_SAFE: Set<Char> = (('A'..'Z') + ('a'..'z') + ('0'..'9') + " \n\r!\"#%&'()*+,-./:;<=>?".toList()).toSet()
+        private const val GSM7_ESCAPE = 0x1b
+        private const val GSM7_ALPHABET = "@£\$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞ\u001bÆæßÉ" +
+            " !\"#¤%&'()*+,-./0123456789:;<=>?¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§" +
+            "¿abcdefghijklmnopqrstuvwxyzäöñüà"
+        private val GSM7_EXTENSIONS = mapOf(
+            '\u000c' to 0x0a, '^' to 0x14, '{' to 0x28, '}' to 0x29, '\\' to 0x2f,
+            '[' to 0x3c, '~' to 0x3d, ']' to 0x3e, '|' to 0x40, '€' to 0x65,
+        )
         private const val CALL_ACTIVE = 0
         private const val CALL_INCOMING = 4
         private const val RIL_REQUEST_LAST_CALL_FAIL_CAUSE = 18

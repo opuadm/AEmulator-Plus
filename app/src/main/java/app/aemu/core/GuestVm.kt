@@ -234,7 +234,8 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
     private val cdmaPlan = CdmaMode.plan(img.settings, img.api, paths)
     val ril = RilStub(paths, ::log, img.settings.imei.ifBlank { VmSettings.DEFAULT_IMEI }, img.api,
         VmSettings.cleanBaseband(img.settings.baseband).ifBlank { VmSettings.DEFAULT_BASEBAND },
-        img.settings.networkType, img.settings.sim, cdmaPlan.cdma, cdmaPlan.lteOnCdma)
+        img.settings.networkType, img.settings.sim, cdmaPlan.cdma, cdmaPlan.lteOnCdma,
+        modernHal = NetworkType.modernHalAvailable(ctx, img) && !isPure32Tree(paths.root))
     // vold speaks the 6.0 volume protocol when the tree is 6.0 inside, whatever API a preview build reports
     val vold = VoldStub(paths, img.sdcardPath, ::log, others = img.volumes, api = BionicProbe.ruleApi(paths.root, img.api), onStorageState = ::setStorageState)
     /** Android 1.0-2.1 take the card state from this property (Settings > Storage shows "unknown" without it) */
@@ -791,6 +792,7 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         // 1. дерево
         val fixer = TreeFixer(ctx, paths, img, ::log)
         fixer.fixup()
+        if (settings.radio && !legacyFw) ril.ensureDataApn()
         // Added for AEmulator Plus (2026-11-19): the GPU names of the chip this boot reports, for the qemu engines' GL servers (glUp)
         gpuVendor = fixer.soc.gpuVendor; gpuRenderer = fixer.soc.gpuRenderer; gpuLogged = false
         battery.start()
@@ -1023,6 +1025,7 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         // RuntimeException that SMSDispatcher.handleSendComplete casts to CommandException -> com.android.phone dies).
         if (!s.radio) overrides["ro.radio.noril"] = "true"
         else if (img.api <= 8) overrides["ro.radio.noril"] = ""
+        if (s.radio && ril.modernHal) overrides["ro.telephony.default_network"] = NetworkType.preferredMode(NetworkType.NR_NSA).toString()
         // CDMA off: lteOnCdmaDevice stays 0 even if a guest init script sets it
         props.pinned = props.pinned + CdmaMode.pinnedProps(cdmaPlan, img.api)
         overrides.putAll(CdmaMode.propOverrides(cdmaPlan, img.api, ril.operatorNumeric, ril.operatorName) { CdmaMode.firmwareProp(paths, it) })
@@ -1573,7 +1576,7 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         var glDone = false
         val wifiOn = settings.wifi && wifiSupported && File(paths.root, WifiEmu.JAR_PATH).isFile
         if (settings.wifi && wifiSupported && !wifiOn) log("wifi: ${WifiEmu.JAR_NAME} is not installed (build guest-wifi/build.sh), the guest keeps its normal network")
-        WifiEmu.write(paths.root, settings, wifiOn)
+        WifiEmu.write(paths.root, settings, wifiOn, img.api)
         if (wifiOn) log("wifi: emulated network \"${settings.wifiSsid}\" (${if (WifiEmu.secured(settings)) settings.wifiSecurity.id else "open"})")
         // (debugging, see Kernel64.syncLog: only the first N services are started, then the guest is left as it is)
         val stopAfter = if (engine == Engine.N64 && kernel.syncLog) runCatching { File(paths.root, "dev/.aemu-stop-after").readText().trim().toInt() }.getOrNull() else null
@@ -3159,9 +3162,10 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         disableBrokenComponents()
         disableSharedConnectivity()
         skipInternetCheck()
-        ensureDialerRole()
+        if (settings.radio && settings.sim.present && ril.modernHal) configureEmulatedMobileNetwork()
         stopCrashLoopReboot()
         if (img.api >= 34) runCatching { switchToFullUserOnHsum() }.onFailure { log("headless system user check failed: $it") }
+        ensureDialerRole()
         if (img.api >= 24) runCatching { enableHome() }.onFailure { log("home screen check failed: $it") }
         runCatching {
             ImageStore.update(ctx, img.id) { it.copy(lastBootMs = bootDoneAt - bootAt, bootCount = it.bootCount + 1) }
@@ -3365,11 +3369,66 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
     private fun skipInternetCheck() {
         if (img.api < 21) return
         runCatching {
-            val out = guestShell("export PATH=/system/bin:/system/xbin:\$PATH; " +
+            val result = guestShell("settings get global captive_portal_mode; " +
                 "settings put global captive_portal_mode 0; settings put global captive_portal_detection_enabled 0; " +
-                "settings get global captive_portal_mode", 60_000)
-            log("wifi: internet check off (captive_portal_mode=" + out.trim().lines().lastOrNull().orEmpty() + ")")
-        }.onFailure { log("wifi: could not switch the internet check off: ${it.message}") }
+                "settings get global captive_portal_mode", 60_000).lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+
+            if (result.lastOrNull() != "0") return@runCatching
+            log("network: captive portal probes off for emulated networking")
+            if (settings.radio && settings.sim.present && ril.modernHal && result.firstOrNull() != "0") {
+                guestShell("if [ \"\$(settings get global mobile_data)\" = 1 ]; then svc data disable; sleep 1; svc data enable; fi", 20_000)
+            }
+        }.onFailure { log("network: could not configure the captive portal check: ${it.message}") }
+    }
+
+    fun setReportedNetworkType(tech: Int) {
+        if (ril.setNetworkType(tech) && ril.modernHal && settings.sim.present) applyPreferredNetworkType()
+    }
+
+    private fun applyPreferredNetworkType() {
+        val tech = ril.networkType
+        val policy = File(paths.bin, "radio-preferred-network")
+        val selection = "${ril.simIccid}:$tech"
+        val networkMask = NetworkType.preferredNetworkMask(tech).toString(2)
+
+        runCatching {
+            if (policy.isFile && policy.readText() == selection) return@runCatching
+            val result = guestShell("cmd phone set-allowed-network-types-for-users -s 0 $networkMask 2>&1", 15_000)
+
+            if (result.lineSequence().any { it.trim() == "set-allowed-network-types-for-users completed" }) {
+                policy.writeText(selection)
+                log("radio: guest preferred network updated for ${NetworkType.label(tech)}")
+            } else log("radio: guest preferred network was not updated: ${result.trim().take(240)}")
+        }.onFailure { log("radio: could not update the preferred network: ${it.message}") }
+    }
+
+    private fun configureEmulatedMobileNetwork() {
+        val simLoaded = waitFor("emulated SIM records", 10_000) {
+            props.get("gsm.sim.state").orEmpty().substringBefore(',') in setOf("LOADED", "READY")
+        }
+        val carrierDefaults = listOf(
+            "force_home_network_bool true",
+            "data_warning_threshold_bytes_long -2",
+            "data_limit_threshold_bytes_long -2",
+            "hide_preferred_network_type_bool false",
+            "prefer_2g_bool true",
+            "prefer_3g_visibility_bool true",
+            "lte_enabled_bool true",
+            "carrier_nr_availabilities_int_array 1",
+        )
+
+        if (!simLoaded) return
+        runCatching {
+            val result = guestShell(
+                carrierDefaults.joinToString("; ") { "cmd phone cc set-value -s 0 $it 2>&1" },
+                30_000,
+            )
+
+            if (result.lineSequence().count { it.trim() == "New value:" } == carrierDefaults.size) {
+                log("radio: emulated SIM carrier defaults applied")
+            } else log("radio: guest carrier overrides unavailable: ${result.trim().take(280)}")
+        }.onFailure { log("radio: could not apply guest carrier defaults: ${it.message}") }
+        applyPreferredNetworkType()
     }
 
     /**
@@ -3389,26 +3448,30 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         runCatching {
             val sh = "export PATH=/system/bin:/system/xbin:\$PATH; "
             val role = "android.app.role.DIALER"
-            val holders = guestShell(sh + "cmd role get-role-holders --user 0 $role 2>&1", 30_000).trim()
+            val user = guestShell(sh + "am get-current-user", 15_000).trim().toIntOrNull() ?: 0
+            val holders = guestShell(sh + "cmd role get-role-holders --user $user $role 2>&1", 30_000).trim()
             val pkgLine = Regex("^[\\w.]+$")
+            val comp = Regex("^([\\w.]+)/\\S+$")
+
             if (holders.lines().any { pkgLine.matches(it.trim()) }) {
                 log("dialer role: held by ${holders.lines().first().trim()}")
-                return
+            } else {
+                fun owners(cmd: String) = guestShell(sh + cmd + " 2>&1", 60_000).lines()
+                    .mapNotNull { comp.matchEntire(it.trim())?.groupValues?.get(1) }.toSet()
+                val dial = owners("cmd package query-activities --user $user --brief -a android.intent.action.DIAL")
+                val incall = owners("cmd package query-services --user $user --brief -a android.telecom.InCallService")
+                val both = dial intersect incall
+                val pick = listOf("com.google.android.dialer", "com.android.dialer").firstOrNull { it in both } ?: both.firstOrNull()
+
+                if (pick == null) {
+                    log("dialer role: no holder and no installed app answers both DIAL and InCallService (dial=$dial, incall=$incall)")
+                } else {
+                    val out = guestShell(sh + "cmd role add-role-holder --user $user $role $pick 0 2>&1", 60_000).trim()
+                    val now = guestShell(sh + "cmd role get-role-holders --user $user $role 2>&1", 30_000).trim()
+
+                    log("dialer role: no holder, $pick made the holder" + (if (out.isNotBlank()) " ($out)" else "") + "; now: ${now.ifEmpty { "none" }}")
+                }
             }
-            val comp = Regex("^([\\w.]+)/\\S+$")
-            fun owners(cmd: String) = guestShell(sh + cmd + " 2>&1", 60_000).lines()
-                .mapNotNull { comp.matchEntire(it.trim())?.groupValues?.get(1) }.toSet()
-            val dial = owners("cmd package query-activities --brief -a android.intent.action.DIAL")
-            val incall = owners("cmd package query-services --brief -a android.telecom.InCallService")
-            val both = dial intersect incall
-            val pick = listOf("com.google.android.dialer", "com.android.dialer").firstOrNull { it in both } ?: both.firstOrNull()
-            if (pick == null) {
-                log("dialer role: no holder and no installed app answers both DIAL and InCallService (dial=$dial, incall=$incall)")
-                return
-            }
-            val out = guestShell(sh + "cmd role add-role-holder --user 0 $role $pick 0 2>&1", 60_000).trim()
-            val now = guestShell(sh + "cmd role get-role-holders --user 0 $role 2>&1", 30_000).trim()
-            log("dialer role: no holder, $pick made the holder" + (if (out.isNotBlank()) " ($out)" else "") + "; now: ${now.ifEmpty { "none" }}")
         }.onFailure { log("dialer role: ${it.message}") }
     }
 

@@ -1919,13 +1919,16 @@ class TreeFixer(
         </interface>
     </hal>
 """
+    private val RADIO_HAL_14_XML = RADIO_HAL_XML.replace("<version>1.0</version>", "<version>1.4</version>")
+
+    private fun useRadioHal14(): Boolean = NetworkType.modernHalAvailable(ctx, img)
 
     private fun firmwareDeclaresHidl(halName: String): Boolean {
         val legacy = listOf("vendor/manifest.xml", "system/vendor/manifest.xml", "odm/manifest.xml").map { File(root, it) }
         val seen = HashSet<String>()
         return (deviceManifestFiles() + skuManifests() + legacy).any { f ->
             f.isFile && seen.add(runCatching { f.canonicalPath }.getOrDefault(f.path)) && runCatching {
-                val text = f.readText().replace(RADIO_HAL_XML, "")
+                val text = f.readText().replace(RADIO_HAL_XML, "").replace(RADIO_HAL_14_XML, "")
                 manifestHalBlock.findAll(text).any { b ->
                     manifestHalName.find(b.value)?.groupValues?.get(1) == halName && manifestHalFormat.find(b.value)?.groupValues?.get(1) == "hidl"
                 }
@@ -1938,48 +1941,67 @@ class TreeFixer(
         runCatching {
             val f = File(root, "vendor/etc/aemu-radio.conf")
             f.parentFile?.mkdirs()
-            f.writeText(config(firmwareDeclaresHidl("vendor.samsung.hardware.radio.secbridge")))
+            f.writeText(config(firmwareDeclaresHidl("vendor.samsung.hardware.radio.secbridge")) +
+                "hidl14=${if (useRadioHal14()) 1 else 0}\n")
             f.setReadable(true, false)
         }.onFailure { log("radio HAL: configuration not written: ${it.message}") }
     }
 
     private fun installRadioHal() {
-        if (img.api < 26 || !img.settings.radio || !kernel.treble || img.arch.foreign || isPure32Tree(root)) return
-        if (!EngineAssets.exists(ctx, RADIO_HAL_ASSET)) { log("radio HAL: no service in the engine set, telephony stays without a modem"); return }
-        if (!File(root, "vendor").isDirectory) return
+        val modern = useRadioHal14()
+        val asset = if (modern) NetworkType.MODERN_HAL_ASSET else RADIO_HAL_ASSET
+        val hal = if (modern) RADIO_HAL_14_XML else RADIO_HAL_XML
         val bin = File(root, "vendor/bin/hw/$RADIO_HAL_BIN")
-        runCatching {
-            bin.parentFile?.mkdirs()
-            val same = bin.isFile && bin.length() == EngineAssets.size(ctx, RADIO_HAL_ASSET) &&
-                bin.readBytes().contentEquals(EngineAssets.open(ctx, RADIO_HAL_ASSET).use { it.readBytes() })
-            if (!same) {
-                bin.delete()
-                EngineAssets.open(ctx, RADIO_HAL_ASSET).use { src -> bin.outputStream().use { src.copyTo(it) } }
-            }
-            bin.setReadable(true, false); bin.setExecutable(true, false)
-            val rc = File(root, "vendor/etc/init/$RADIO_HAL_BIN.rc")
-            rc.parentFile?.mkdirs()
-            val rcText = "service aemu-radio /vendor/bin/hw/$RADIO_HAL_BIN\n    class hal\n    user radio\n    group radio\n"
-            if (!rc.isFile || rc.readText() != rcText) rc.writeText(rcText)
-            rc.setReadable(true, false)
-        }.onFailure { log("radio HAL: service not installed: ${it.message}"); return }
         val frag = File(root, "vendor/etc/vintf/manifest/aemu-radio.xml")
-        val hal = RADIO_HAL_XML
         val monolithic = listOf("vendor/etc/vintf/manifest.xml", "system/vendor/etc/vintf/manifest.xml", "odm/etc/vintf/manifest.xml")
         val legacy = listOf("vendor/manifest.xml", "system/vendor/manifest.xml")
-        val ours = fun(f: File) = f.isFile && runCatching { f.readText().contains(hal) }.getOrDefault(false)
-        val already = (monolithic + legacy).map { File(root, it) }.any(ours) || frag.isFile
-        if (!already && firmwareDeclaresHidl("android.hardware.radio")) { log("radio HAL: the firmware already declares android.hardware.radio, not declared again"); return }
+        val ours = fun(f: File) = f.isFile && runCatching {
+            val text = f.readText()
+            text.contains(RADIO_HAL_XML) || text.contains(RADIO_HAL_14_XML)
+        }.getOrDefault(false)
+
+        if (img.api < 26 || !img.settings.radio || !kernel.treble || img.arch.foreign || isPure32Tree(root)) return
+        if (img.api >= 35 && !modern) log("radio HAL: Android ${img.api} requires radio 1.4 or AIDL; the 1.4 engine asset is missing")
+        if (!EngineAssets.exists(ctx, asset)) { log("radio HAL: no service in the engine set, telephony stays without a modem"); return }
+        if (!File(root, "vendor").isDirectory) return
+        runCatching {
+            val same = bin.isFile && bin.length() == EngineAssets.size(ctx, asset) &&
+                bin.readBytes().contentEquals(EngineAssets.open(ctx, asset).use { it.readBytes() })
+
+            bin.parentFile?.mkdirs()
+            if (!same) {
+                bin.delete()
+                EngineAssets.open(ctx, asset).use { src -> bin.outputStream().use { src.copyTo(it) } }
+            }
+            bin.setReadable(true, false)
+            bin.setExecutable(true, false)
+        }.onFailure { log("radio HAL: service not installed: ${it.message}"); return }
+        runCatching {
+            val rc = File(root, "vendor/etc/init/$RADIO_HAL_BIN.rc")
+            val rcText = "service aemu-radio /vendor/bin/hw/$RADIO_HAL_BIN\n    class hal\n    user radio\n    group radio\n"
+
+            rc.parentFile?.mkdirs()
+            if (!rc.isFile || rc.readText() != rcText) rc.writeText(rcText)
+            rc.setReadable(true, false)
+        }.onFailure { log("radio HAL: init service declaration not installed: ${it.message}"); return }
+        if (!frag.isFile && !(monolithic + legacy).map { File(root, it) }.any(ours) &&
+            firmwareDeclaresHidl("android.hardware.radio")) {
+            log("radio HAL: using the firmware's android.hardware.radio declaration")
+            return
+        }
         if (img.api >= 29) {
+            declareInMonolithicManifests("android.hardware.radio", RADIO_HAL_XML)
+            declareInMonolithicManifests("android.hardware.radio", RADIO_HAL_14_XML)
             runCatching {
-                frag.parentFile?.mkdirs()
                 val xml = "<manifest version=\"1.0\" type=\"device\">\n" + hal + "</manifest>\n"
+
+                frag.parentFile?.mkdirs()
                 if (!frag.isFile || frag.readText() != xml) { frag.writeText(xml); frag.setReadable(true, false) }
             }.onFailure { log("radio HAL: fragment not written: ${it.message}"); return }
-            declareInMonolithicManifests("android.hardware.radio", hal)
         } else {
-            frag.delete()
             val target = (monolithic.take(2) + legacy).map { File(root, it) }.firstOrNull { it.isFile }
+
+            frag.delete()
             for (rel in monolithic + legacy) {
                 val f = File(root, rel)
                 if (f == target || !ours(f)) continue
@@ -1995,7 +2017,7 @@ class TreeFixer(
                 log("${target.name}: radio@1.0 declared")
             }.onFailure { log("radio HAL: declaration not added: ${it.message}"); return }
         }
-        log("radio HAL: android.hardware.radio@1.0::IRadio/slot1 installed")
+        log("radio HAL: android.hardware.radio@${if (modern) "1.4" else "1.0"}::IRadio/slot1 installed")
     }
 
     /**
