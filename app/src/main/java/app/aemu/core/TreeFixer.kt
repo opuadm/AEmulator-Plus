@@ -1920,6 +1920,12 @@ class TreeFixer(
     </hal>
 """
     private val RADIO_HAL_14_XML = RADIO_HAL_XML.replace("<version>1.0</version>", "<version>1.4</version>")
+    private val RADIO_CONFIG_XML = RADIO_HAL_XML
+        .replace("<name>android.hardware.radio</name>", "<name>android.hardware.radio.config</name>")
+        .replace("<version>1.0</version>", "<version>1.1</version>")
+        .replace("<name>IRadio</name>", "<name>IRadioConfig</name>")
+        .replace("<instance>slot1</instance>", "<instance>default</instance>")
+    private val RADIO_CONFIG_MANIFEST = "vendor/etc/vintf/manifest/aemu-radio-config.xml"
 
     private fun useRadioHal14(): Boolean = NetworkType.modernHalAvailable(ctx, img)
 
@@ -1928,7 +1934,7 @@ class TreeFixer(
         val seen = HashSet<String>()
         return (deviceManifestFiles() + skuManifests() + legacy).any { f ->
             f.isFile && seen.add(runCatching { f.canonicalPath }.getOrDefault(f.path)) && runCatching {
-                val text = f.readText().replace(RADIO_HAL_XML, "").replace(RADIO_HAL_14_XML, "")
+                val text = f.readText().replace(RADIO_HAL_XML, "").replace(RADIO_HAL_14_XML, "").replace(RADIO_CONFIG_XML, "")
                 manifestHalBlock.findAll(text).any { b ->
                     manifestHalName.find(b.value)?.groupValues?.get(1) == halName && manifestHalFormat.find(b.value)?.groupValues?.get(1) == "hidl"
                 }
@@ -1940,11 +1946,29 @@ class TreeFixer(
         if (img.api < 26 || !File(root, "vendor/bin/hw/$RADIO_HAL_BIN").isFile) return
         runCatching {
             val f = File(root, "vendor/etc/aemu-radio.conf")
+            val modern = useRadioHal14()
+            val radioConfig = modern && File(root, RADIO_CONFIG_MANIFEST).isFile
+
             f.parentFile?.mkdirs()
             f.writeText(config(firmwareDeclaresHidl("vendor.samsung.hardware.radio.secbridge")) +
-                "hidl14=${if (useRadioHal14()) 1 else 0}\n")
+                "hidl14=${if (modern) 1 else 0}\nradio_config=${if (radioConfig) 1 else 0}\n")
             f.setReadable(true, false)
         }.onFailure { log("radio HAL: configuration not written: ${it.message}") }
+    }
+
+    private fun installRadioConfigManifest(modern: Boolean) {
+        val fragment = File(root, RADIO_CONFIG_MANIFEST)
+        val xml = "<manifest version=\"1.0\" type=\"device\">\n$RADIO_CONFIG_XML</manifest>\n"
+
+        runCatching {
+            if (!modern || firmwareDeclaresHidl("android.hardware.radio.config")) {
+                fragment.delete()
+            } else {
+                fragment.parentFile?.mkdirs()
+                if (!fragment.isFile || fragment.readText() != xml) fragment.writeText(xml)
+                fragment.setReadable(true, false)
+            }
+        }.onFailure { log("radio config HAL: manifest not updated: ${it.message}") }
     }
 
     private fun installRadioHal() {
@@ -1984,6 +2008,7 @@ class TreeFixer(
             if (!rc.isFile || rc.readText() != rcText) rc.writeText(rcText)
             rc.setReadable(true, false)
         }.onFailure { log("radio HAL: init service declaration not installed: ${it.message}"); return }
+        installRadioConfigManifest(modern)
         if (!frag.isFile && !(monolithic + legacy).map { File(root, it) }.any(ours) &&
             firmwareDeclaresHidl("android.hardware.radio")) {
             log("radio HAL: using the firmware's android.hardware.radio declaration")

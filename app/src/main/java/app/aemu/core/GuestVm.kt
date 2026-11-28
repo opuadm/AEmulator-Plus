@@ -3407,23 +3407,38 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
             props.get("gsm.sim.state").orEmpty().substringBefore(',') in setOf("LOADED", "READY")
         }
         val carrierDefaults = listOf(
-            "force_home_network_bool true",
-            "data_warning_threshold_bytes_long -2",
-            "data_limit_threshold_bytes_long -2",
-            "hide_preferred_network_type_bool false",
-            "prefer_2g_bool true",
-            "prefer_3g_visibility_bool true",
-            "lte_enabled_bool true",
-            "carrier_nr_availabilities_int_array 1",
+            "force_home_network_bool" to "true",
+            "data_warning_threshold_bytes_long" to "-2",
+            "data_limit_threshold_bytes_long" to "-2",
+            "hide_preferred_network_type_bool" to "false",
+            "prefer_2g_bool" to "true",
+            "prefer_3g_visibility_bool" to "true",
+            "lte_enabled_bool" to "true",
+            "carrier_nr_availabilities_int_array" to "1",
         )
+        val carrierConfigXml = carrierDefaults.joinToString("\n", "<bundle>\n", "\n</bundle>") { (key, value) ->
+            when {
+                key.endsWith("_bool") -> "<boolean name=\"$key\" value=\"$value\" />"
+                key.endsWith("_long") -> "<long name=\"$key\" value=\"$value\" />"
+                else -> "<int-array name=\"$key\" num=\"1\"><item value=\"$value\" /></int-array>"
+            }
+        }
 
         if (!simLoaded) return
         runCatching {
-            val result = guestShell(
-                carrierDefaults.joinToString("; ") { "cmd phone cc set-value -s 0 $it 2>&1" },
+            var result = guestShell(
+                "cmd phone cc set-values-from-xml -s 0 2>&1 <<'AEMU_CARRIER_CONFIG'\n" +
+                    "$carrierConfigXml\nAEMU_CARRIER_CONFIG\n",
                 30_000,
             )
 
+            if (result.lineSequence().none { it.trim() == "New value:" }) {
+                log("radio: carrier config batch failed: ${result.trim().ifEmpty { "no response" }.take(280)}")
+                result = guestShell(
+                    carrierDefaults.joinToString("; ") { (key, value) -> "cmd phone cc set-value -s 0 $key $value 2>&1" },
+                    30_000,
+                )
+            }
             if (result.lineSequence().count { it.trim() == "New value:" } == carrierDefaults.size) {
                 log("radio: emulated SIM carrier defaults applied")
             } else log("radio: guest carrier overrides unavailable: ${result.trim().take(280)}")
