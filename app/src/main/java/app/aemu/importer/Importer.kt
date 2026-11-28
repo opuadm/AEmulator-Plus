@@ -144,13 +144,17 @@ class Importer(
         root = paths.root
         root.mkdirs()
         try {
+            val otaFiles = ArrayList<Source>()
             for ((n, iv) in kept.withIndex()) {
                 val s = iv.value
                 if (cancelled) throw IOException("cancelled")
+                val looseBase = s.name.replace('\\', '/').substringAfterLast('/')
+                if (TransferList.isDataName(looseBase) || looseBase.endsWith(".transfer.list", true)) { otaFiles.add(s); continue }
                 onProgress(lt(R.string.imp_opening, if (kept.size > 1) "${s.name} (${n + 1}/${kept.size})" else s.name), 0f)
                 // a "_b" image that was picked is read under the name the matchers know (system_b.img -> system.img)
                 readSource(s, plan?.canonical?.get(iv.index.toString()) ?: s.name)
             }
+            if (otaFiles.isNotEmpty()) importLooseBlockOta(otaFiles, name)
             if (plan != null) for ((i, s) in ordered.withIndex()) if (i.toString() in plan.skip) log("skipped ${s.name}: another image of the same partition was chosen")
             return finishImport(id, name)
         } catch (t: Throwable) {
@@ -185,6 +189,34 @@ class Importer(
         onProgress(lt(R.string.import_ready), 1f)
         log("import: $files files, ${bytes shr 20} MB")
         return ImageStore.get(ctx, id)!!
+    }
+
+    private fun importLooseBlockOta(files: List<Source>, name: String) {
+        val vdat = LinkedHashMap<String, MutableMap<String, File>>()
+        for (f in files) {
+            if (cancelled) throw IOException("cancelled")
+            val base = f.name.replace('\\', '/').substringAfterLast('/')
+            onProgress(lt(R.string.imp_opening, base), 0f)
+            val pfd = openSource(f.uri) ?: throw LocalizedIOException("file failed to open", R.string.imp_file_failed_to_open)
+            val copy = pfd.use { spillPreservingName(FileInputStream(it.fileDescriptor), base, it.statSize) }
+            val key = base.lowercase().let { b ->
+                if (b.endsWith(".transfer.list")) b.removeSuffix(".transfer.list") else b.substringBefore(".new.dat")
+            }
+            val slot = vdat.getOrPut(key) { linkedMapOf() }
+            if (base.endsWith(".transfer.list", true)) slot["list"] = copy else slot["data:${TransferList.dataIndex(base)}:$base"] = copy
+        }
+        val pool = ArrayList<Staged>()
+        for ((key, pair) in vdat) {
+            val data = pair.entries.filter { it.key.startsWith("data:") }.sortedBy { it.key.split(':')[1].toInt() }.map { it.value }
+            val list = pair["list"]
+            if (data.isNotEmpty() && list != null) vdatStaged(data, list, key)?.let { pool.add(it) }
+            else {
+                pair.values.forEach { it.delete() }
+                log("incomplete block OTA pair: $key")
+                if (key == "system") throw LocalizedIOException("$key.transfer.list missing", R.string.imp_transfer_list_missing, key)
+            }
+        }
+        importStaged(pool, name, 0)
     }
 
     private fun readSource(s: Source, name: String) {
@@ -522,7 +554,7 @@ class Importer(
     }
 
     /** The partition of a block OTA inside a zip, rebuilt to a raw image only if the pipeline needs it. Only a fallback. */
-    private fun otaPairStaged(zip: ZipFile, dataE: ZipArchiveEntry, listE: ZipArchiveEntry, partition: String): Staged {
+    private fun otaPairStaged(zip: ZipFile, dataEs: List<ZipArchiveEntry>, listE: ZipArchiveEntry, partition: String): Staged {
         val hint = when (partition) {
             "system" -> Part.SYSTEM
             "vendor" -> Part.VENDOR
@@ -539,10 +571,10 @@ class Importer(
                 onProgress(lt(R.string.imp_building_img_from_ota, partition), 0.5f)
                 val list = zip.getInputStream(listE).use { String(it.readBytes(), Charsets.UTF_8) }
                 val out = File(tmp, "$partition.raw")
-                zip.getInputStream(dataE).use { s ->
-                    val data = if (dataE.name.endsWith(".br", true)) ArcStreams.brotli(s) else s
-                    TransferList.build(list, data, out)
-                }
+                val streams = dataEs.map { zip.getInputStream(it) }
+                try {
+                    TransferList.openData(streams, TransferList.dataCodec(dataEs.first().name)).use { TransferList.build(list, it, out) }
+                } finally { streams.forEach { runCatching { it.close() } } }
                 return out
             }
             override fun release() { raw?.delete(); raw = null }
@@ -769,7 +801,7 @@ class Importer(
         return n.endsWith(".pac") || n.endsWith(".sbf") || n.endsWith(".nbh") ||
             n.endsWith(".tot") || n.endsWith(".kdz") || n.endsWith(".dz") || isLikelyLgBinName(n) || n.endsWith(".ofp") ||
             n.endsWith(".ops") || n.endsWith(".pkg") || n.endsWith(".rfs") ||
-            n.endsWith(".squashfs") || n.endsWith(".new.dat") || n.endsWith(".new.dat.br") ||
+            n.endsWith(".squashfs") || TransferList.isDataName(n) ||
             n.endsWith(".transfer.list") || n == "payload.bin"
     }
 
@@ -1344,6 +1376,7 @@ class Importer(
         // a package with a vendor.img of its own: the vendor inside a "super" partition is not read a second time
         archiveHasVendorImage = entries.any { !it.isDirectory && it.size > 0 && it.name.replace('\\', '/').substringAfterLast('/').let { b -> PartitionNames.isVendor(b) || PartitionChoice.tarGroup(b) == "vendor" } }
         val pendingZips = ArrayList<ZipArchiveEntry>()
+        val blockSystem = sysRoot != null && hasBlockSystem(names)
         // split sparse system (system.img_sparsechunk.N, system_sparsechunkN, system.img.N, system.N, system_N, …)
         val sparseChunks = SparseChunks.select(entries.filter { !it.isDirectory && !it.name.contains("__MACOSX/") }.map { it.name })
             .let { sel -> val byName = entries.associateBy { it.name }; sel.mapNotNull { byName[it] } }
@@ -1381,7 +1414,7 @@ class Importer(
                         val target = zip.getInputStream(e).use { String(it.readBytes(), Charsets.UTF_8) }.trim('\u0000', '\n', '\r')
                         if (target.isNotEmpty()) symlinks.add(target to "/$srel")
                     } else zip.getInputStream(e).use { writeFile(srel, it, e.unixMode.takeIf { m -> m != 0 }) }
-                    gotSystem = true
+                    if (!blockSystem) gotSystem = true
                 }
                 // whole-disk image with a GPT inside the archive (Android Things iot_rpi3.img: 4.5 GB, deflated):
                 // read once as a stream, only the boot / oem / system / gapps slots are kept
@@ -1425,8 +1458,7 @@ class Importer(
                     else importZipTar(zip, e, base, depth)
                 }
                 // Block OTA data/list files are useless alone; they are paired after the loop.
-                base.endsWith(".new.dat", true) || base.endsWith(".new.dat.br", true) ||
-                    base.endsWith(".transfer.list", true) -> {}
+                TransferList.isDataName(base) || base.endsWith(".transfer.list", true) -> {}
                 base.endsWith(".app", true) && e.size > 0 -> importZipHuaweiApp(zip, e, base)
                 // Acer packages are recognised by their table, not by the (generic) .bin / .nb0 extension
                 (base.endsWith(".nb0", true) || base.endsWith(".bin", true)) && e.size > AcerBin.MIN_SIZE &&
@@ -1448,12 +1480,16 @@ class Importer(
         // block OTA (system.new.dat + system.transfer.list; with dynamic partitions (10+) vendor, product, system_ext and odm come
         // the same way): rebuilt only if nothing better was found, and none of them is boot-critical but system
         val otaParts = (listOf("system", "vendor", "product", "system_ext", "odm") + entries.mapNotNull {
-            Regex("(?i)(?:.*/)?([a-z0-9_]+)\\.new\\.dat(?:\\.br)?").matchEntire(it.name)?.groupValues?.get(1)?.lowercase()
+            Regex("(?i)(?:.*/)?([a-z0-9_]+)\\.new\\.dat(?:\\.[a-z0-9]+)*").matchEntire(it.name)?.takeIf { m -> TransferList.isDataName(m.value) }?.groupValues?.get(1)?.lowercase()
         }.filter { PartitionNames.extraMount("$it.img") != null }).distinct()
         for (partition in otaParts) {
             if (partition == "system" && (gotSystem || pool.any { it.hint?.kind == PartKind.SYSTEM && !it.fallback })) continue
-            val dataE = entries.firstOrNull { it.name.matches(Regex("(?i)(.*/)?$partition\\.new\\.dat(\\.br)?")) } ?: continue
-            val dir = dataE.name.substringBeforeLast('/', "")
+            val dataFirst = entries.firstOrNull { TransferList.isDataName(it.name) && it.name.substringAfterLast('/').lowercase().startsWith("$partition.new.dat") } ?: continue
+            val dir = dataFirst.name.substringBeforeLast('/', "")
+            val dataEs = entries.filter {
+                TransferList.isDataName(it.name) && it.name.substringBeforeLast('/', "") == dir &&
+                    it.name.substringAfterLast('/').lowercase().startsWith("$partition.new.dat")
+            }.sortedBy { TransferList.dataIndex(it.name) }
             val listE = entries.firstOrNull {
                 it.name.substringBeforeLast('/', "") == dir &&
                     it.name.substringAfterLast('/').equals("$partition.transfer.list", true)
@@ -1462,7 +1498,7 @@ class Importer(
                 if (partition == "system") throw LocalizedIOException("$partition.transfer.list missing", R.string.imp_transfer_list_missing, partition)
                 log("$partition.transfer.list missing, skipping $partition.new.dat"); continue
             }
-            pool.add(otaPairStaged(zip, dataE, listE, partition))
+            pool.add(otaPairStaged(zip, dataEs, listE, partition))
         }
         // split sparse system / vendor (system.img_sparsechunk.N, vendor.N, ...): the same naming schemes for both
         val byName = entries.associateBy { it.name }
@@ -2153,6 +2189,7 @@ class Importer(
             val foundSysRoot = findSystemRoot(items.map { it.name.replace('\\', '/').trimStart('/') })
             // the system folder is ignored when an image or a tar was picked for system instead
             val sysRoot = if (plan?.dropSystemFolder == true) null else foundSysRoot
+            val blockSystem = sysRoot != null && hasBlockSystem(items.map { it.name })
             // not partitions: nested archives, firmware containers, raw NAND dumps. They go back to handle() after the partitions.
             val nested = ArrayList<Pair<File, String>>()
             // every partition image of the archive: staged, then decided on and applied in one go by importStaged
@@ -2179,7 +2216,7 @@ class Importer(
                     isSonyName(base) && e.size > 0 -> nested.add(spill(entryStream, base) to "archive")
                     systemRel(sysRoot, n) != null -> {
                         writeFile(systemRel(sysRoot, n)!!, entryStream, null)
-                        gotSystem = true
+                        if (!blockSystem) gotSystem = true
                     }
                     base.endsWith(".yaffs2.img", true) && !base.equals("system.yaffs2.img", true) -> drain(entryStream)
                     e.size > 4096 && listOf("system", "vendor").any { SparseChunks.indexOf(n, it) != null } -> {
@@ -2204,16 +2241,16 @@ class Importer(
                         e.size > 0 && !base.startsWith("MODEM") && !base.startsWith("CP_") && !base.contains("CSC") -> {
                         nested.add(spill(entryStream, base) to "archive")
                     }
-                    base.endsWith(".new.dat", true) || base.endsWith(".new.dat.br", true) || base.endsWith(".transfer.list", true) -> {
+                    TransferList.isDataName(base) || base.endsWith(".transfer.list", true) -> {
                         val nestedFile = spillPreservingName(entryStream, base)
-                        val key = base.lowercase()
-                            .removeSuffix(".br")
-                            .removeSuffix(".new.dat")
-                            .removeSuffix(".transfer.list")
+                        val key = base.lowercase().let { b ->
+                            if (b.endsWith(".transfer.list")) b.removeSuffix(".transfer.list")
+                            else b.substringBefore(".new.dat")
+                        }
                         val slot = vdat.getOrPut(key) { linkedMapOf() }
                         when {
                             base.endsWith(".transfer.list", true) -> slot["list"] = nestedFile
-                            else -> slot["data"] = nestedFile
+                            else -> slot["data:${TransferList.dataIndex(base)}:$base"] = nestedFile
                         }
                     }
                     recognizedFirmwareTool(base, bare) -> {
@@ -2236,9 +2273,10 @@ class Importer(
                 sparseSetStaged(chosen.map { FileStaged(it, it.name) }, part)?.let { pool.add(it) }
             }
             for ((key, pair) in vdat) {
-                val data = pair["data"]
+                val data = pair.entries.filter { it.key.startsWith("data:") }
+                    .sortedBy { it.key.split(':')[1].toInt() }.map { it.value }
                 val list = pair["list"]
-                if (data != null && list != null) vdatStaged(data, list, key)?.let { pool.add(it) }
+                if (data.isNotEmpty() && list != null) vdatStaged(data, list, key)?.let { pool.add(it) }
                 else {
                     pair.values.forEach { it.delete() }
                     log("incomplete VDAT pair in $kind archive: $key")
@@ -2729,13 +2767,13 @@ class Importer(
      * one is marked [Staged.keepStock]. Only a fallback: a direct image of the partition wins. Null (files dropped) for a
      * partition the guest has no place for.
      */
-    private fun vdatStaged(data: File, list: File, key: String): Staged? {
+    private fun vdatStaged(data: List<File>, list: File, key: String): Staged? {
         val part = key.substringAfterLast('/').lowercase()
         val hint = when {
             part.isBlank() || part == "system" -> Part.SYSTEM
             part == "vendor" -> Part.VENDOR
             PartitionNames.extraMount("$part.img") != null -> Part(PartKind.EXTRA, PartitionNames.extraMount("$part.img"))
-            else -> { log("skipping OTA partition \"$part\" (not system/vendor/product/system_ext/odm)"); data.delete(); list.delete(); return null }
+            else -> { log("skipping OTA partition \"$part\" (not system/vendor/product/system_ext/odm)"); data.forEach { it.delete() }; list.delete(); return null }
         }
         val stem = if (key.isBlank()) "system" else key
         return object : Staged("$stem.img") {
@@ -2747,17 +2785,21 @@ class Importer(
             }
             private fun build(): File {
                 val out = File(tmp, "$stem.img")
-                val actual = if (data.name.endsWith(".br", true)) {
+                val codec = TransferList.dataCodec(data.first().name)
+                val actual = if (codec != null || data.size > 1) {
                     val dec = File(tmp, "$stem.new.dat")
-                    ArcStreams.brotli(FileInputStream(data)).use { input -> dec.outputStream().use { o -> copyReporting(input, o, data.name, -1, R.string.imp_unpacking) } }
+                    val ins = data.map { FileInputStream(it) }
+                    try {
+                        TransferList.openData(ins, codec).use { input -> dec.outputStream().use { o -> copyReporting(input, o, data.first().name, -1, R.string.imp_unpacking) } }
+                    } finally { ins.forEach { runCatching { it.close() } } }
                     dec
-                } else data
+                } else data.first()
                 try {
                     FileInputStream(actual).use { dataIn -> TransferList.build(list.readText(Charsets.UTF_8), dataIn, out) }
-                } finally { if (actual !== data) actual.delete() }
+                } finally { if (actual !== data.first()) actual.delete() }
                 return out
             }
-            override fun release() { raw?.delete(); raw = null; data.delete(); list.delete() }
+            override fun release() { raw?.delete(); raw = null; data.forEach { it.delete() }; list.delete() }
         }.also { it.hint = hint; it.fallback = true; it.keepStock = hint.kind == PartKind.SYSTEM }
     }
 
@@ -3998,6 +4040,11 @@ class Importer(
         }
         if (found.isEmpty()) return null
         return found.entries.sortedWith(compareBy<Map.Entry<String, Boolean>>({ it.key.count { c -> c == '/' } }, { !it.value })).first().key
+    }
+
+    private fun hasBlockSystem(names: Collection<String>): Boolean {
+        val bases = names.map { it.replace('\\', '/').substringAfterLast('/').lowercase() }
+        return bases.any { TransferList.isDataName(it) && it.startsWith("system.new.dat") } && bases.any { it == "system.transfer.list" }
     }
 
     /** "system/…" path for an entry under the dump rooted at [root], or null if it is outside it. */
