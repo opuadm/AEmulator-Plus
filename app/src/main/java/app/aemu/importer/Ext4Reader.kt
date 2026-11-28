@@ -37,7 +37,7 @@ class ChannelSource(private val ch: SeekableByteChannel, private val base: Long 
  * extent-деревья и классические косвенные блоки, каталоги (линейные и htree), символьные ссылки,
  * inline data. Этого хватает для system.img любых Android 2.x–6.x.
  */
-class Ext4Reader(private val src: RandomSource) {
+class Ext4Reader(private val src: RandomSource, private val checkCancelled: () -> Unit = {}) {
     val blockSize: Int
     /** Blocks of the filesystem as the superblock counts them. */
     val blockCount: Long
@@ -125,6 +125,7 @@ class Ext4Reader(private val src: RandomSource) {
 
     /** Список физических отрезков файла: (логический блок, физический блок, длина). */
     fun extents(n: Node): List<LongArray> {
+        checkCancelled()
         val out = ArrayList<LongArray>()
         if (n.flags and 0x80000 != 0) { // EXT4_EXTENTS_FL
             walkExtents(ByteBuffer.wrap(n.block).order(ByteOrder.LITTLE_ENDIAN), out, 0)
@@ -134,6 +135,7 @@ class Ext4Reader(private val src: RandomSource) {
             var logical = 0L
             val per = blockSize / 4
             fun add(phys: Long) {
+                checkCancelled()
                 if (logical >= nblocks) return
                 if (phys != 0L) {
                     val last = out.lastOrNull()
@@ -143,6 +145,7 @@ class Ext4Reader(private val src: RandomSource) {
                 logical++
             }
             fun indirect(blk: Long, depth: Int) {
+                checkCancelled()
                 if (logical >= nblocks) return
                 if (blk == 0L) { // дыра: пропустить все блоки этого поддерева
                     var span = 1L; repeat(depth) { span *= per }
@@ -164,6 +167,7 @@ class Ext4Reader(private val src: RandomSource) {
     }
 
     private fun walkExtents(h: ByteBuffer, out: MutableList<LongArray>, level: Int) {
+        checkCancelled()
         if (level > 8) return
         val magic = h.getShort(0).toInt() and 0xffff
         if (magic != 0xF30A) return
@@ -189,7 +193,8 @@ class Ext4Reader(private val src: RandomSource) {
 
     /** Пишет содержимое файла в поток. */
     fun copy(n: Node, out: OutputStream) {
-        if (n.flags and 0x10000000 != 0) { // INLINE_DATA
+        checkCancelled()
+        if (n.flags and 0x10000000 != 0) {
             out.write(n.block, 0, minOf(n.size, 60).toInt())
             return
         }
@@ -199,15 +204,22 @@ class Ext4Reader(private val src: RandomSource) {
         val zeros = ByteArray(64 * 1024)
         fun zero(len: Long) {
             var left = len
-            while (left > 0) { val k = minOf(left, zeros.size.toLong()).toInt(); out.write(zeros, 0, k); left -= k }
+            while (left > 0) {
+                checkCancelled()
+                val k = minOf(left, zeros.size.toLong()).toInt()
+                out.write(zeros, 0, k)
+                left -= k
+            }
         }
         for (e in ex) {
+            checkCancelled()
             val start = e[0] * blockSize
             if (start >= n.size) break
             if (start > pos) { zero(start - pos); pos = start }
             var left = minOf(e[2] * blockSize, n.size - start)
             var phys = e[1] * blockSize
             while (left > 0) {
+                checkCancelled()
                 val k = minOf(left, chunk.size.toLong()).toInt()
                 val bb = ByteBuffer.wrap(chunk, 0, k)
                 src.read(phys, bb)

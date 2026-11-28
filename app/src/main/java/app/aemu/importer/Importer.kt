@@ -686,7 +686,7 @@ class Importer(
     private fun importToolsetFile(source: File, name: String, depth: Int) {
         val toolWork = File(tmp, "tool-${System.nanoTime()}").apply { mkdirs() }
         try {
-            val artifacts = FirmwareToolset.extract(source, toolWork, wantedPartition) { msg -> log(msg) }
+            val artifacts = FirmwareToolset.extract(source, toolWork, wantedPartition, { cancelled }) { msg -> log(msg) }
             if (artifacts.isEmpty()) {
                 // *.bin is only a name guess ("allow-mbmloader-flashing-mbm.bin" of a Motorola package is a bootloader, not
                 // an LG container): inside an archive that is no reason to abort the whole import
@@ -714,6 +714,7 @@ class Importer(
     }
 
     private fun importPayloadFromZip(zip: ZipFile, e: ZipArchiveEntry, base: String, depth: Int) {
+        onProgress(lt(R.string.imp_extracting, base), 0.1f)
         val ch = zipChannel
         var window: Pair<Long, Long>? = null
         if (ch != null && e.method == ZipArchiveEntry.STORED) {
@@ -723,7 +724,7 @@ class Importer(
         if (window == null || ch == null) { importToolsetFile(spillEntry(zip, e), base, depth); return }
         val toolWork = File(tmp, "tool-${System.nanoTime()}").apply { mkdirs() }
         try {
-            val artifacts = FirmwareToolset.extractWindow(ch, window.first, window.second, toolWork) { msg -> log(msg) }
+            val artifacts = FirmwareToolset.extractWindow(ch, window.first, window.second, toolWork, wantedPartition, { cancelled }) { msg -> log(msg) }
             if (artifacts.isEmpty()) {
                 if (depth > 0 && base.endsWith(".bin", true)) { log("skipped $base: not a firmware container"); return }
                 throw LocalizedIOException("unknown file format \"$base\"", R.string.imp_unknown_file_format, base)
@@ -3155,6 +3156,8 @@ class Importer(
         return block(src)
     }
 
+    private fun isCareMapMetadata(path: String) = path.equals("care_map.pb", true) || path.equals("system/care_map.pb", true)
+
     private fun importImageRaw(source: RandomSource, mount: String) {
         // Motorola signed images carry a signature header in front of the ext4 (see MotoImage)
         val src = MotoImage.unwrap(source)
@@ -3163,7 +3166,7 @@ class Importer(
         if (Yaffs2Reader.probe(src)) { importYaffs2(src, mount); return }
         if (ErofsReader.probe(src)) { importErofs(src, mount); return }
         if (!Ext4Reader.probe(src)) { importOtherFilesystem(src, mount, keep = mount == "system" && src === source); return }
-        val fs = Ext4Reader(src)
+        val fs = Ext4Reader(src) { if (cancelled) throw IOException("cancelled") }
         // Android 7+ A/B ("system-as-root"): the partition IS the root file system, /system is a folder in it.
         // Its top level (init*.rc, sepolicy, sbin/, default.prop...) is the ramdisk, so it goes to the guest root as is.
         val asRoot = mount == "system" && AbLayout.isSystemAsRoot(fs)
@@ -3178,6 +3181,7 @@ class Importer(
         val fileTasks = ArrayList<Pair<String, Ext4Reader.Node>>()
         fs.walk { path, node ->
             if (cancelled) throw IOException("cancelled")
+            if (mount == "system" && isCareMapMetadata(path)) return@walk
             if (asRoot && AbLayout.skipRootEntry(path, node.isFile, node.isLink)) return@walk
             val rel = if (asRoot) path else "$mount/$path"
             val f = FirmwareContainers.destination(root, rel)
@@ -3500,6 +3504,7 @@ class Importer(
         var n = 0
         val fileTasks = ArrayList<Pair<String, ErofsReader.Node>>()
         fs.walk { path, node ->
+            if (mount == "system" && isCareMapMetadata(path)) return@walk
             if (asRoot && AbLayout.skipRootEntry(path, node.type == 1, node.type == 2)) return@walk
             val rel = if (asRoot) path else "$mount/$path"
             val f = FirmwareContainers.destination(root, rel)
@@ -3777,6 +3782,7 @@ class Importer(
     // ------------------------------------------------------------------ файлы, ссылки, права
 
     private fun writeFile(rel: String, i: InputStream, mode: Int?) {
+        if (rel.startsWith("system/") && isCareMapMetadata(rel.removePrefix("system/"))) return
         val f = FirmwareContainers.destination(root, rel)
         f.parentFile?.mkdirs()
         if (runCatching { android.system.OsConstants.S_ISLNK(Os.lstat(f.path).st_mode) }.getOrDefault(false)) f.delete()
