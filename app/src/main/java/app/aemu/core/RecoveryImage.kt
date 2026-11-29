@@ -14,6 +14,7 @@ object RecoveryImage {
     fun dir(paths: VmPaths) = File(paths.dir, "recovery")
     fun installed(paths: VmPaths) = File(dir(paths), "sbin/recovery").isFile
     fun fb(paths: VmPaths) = File(dir(paths), "dev/graphics/fb0")
+    fun framebufferPage(paths: VmPaths) = File(dir(paths), "dev/aemu_fbpage")
 
     enum class Kind { TWRP, ORANGEFOX, CWM, STOCK }
 
@@ -112,6 +113,7 @@ object RecoveryImage {
     fun prepare(paths: VmPaths, sdcard: File?, log: (String) -> Unit = {}, api: Int = 0, settings: VmSettings? = null): Prepared {
         val r = dir(paths)
         for (d in listOf("dev/graphics", "dev/input", "tmp", "cache", "data", "system", "sdcard", "proc", "sys", "etc")) File(r, d).mkdirs()
+        runCatching { RandomAccessFile(framebufferPage(paths), "rw").use { it.writeInt(-1) } }
         // no tty0: minui gives up on graphics when it opens one but KDSETMODE fails; without it, it skips the step
         File(r, "dev/tty0").delete()
 

@@ -148,10 +148,13 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
             // (the open bridge's host renderer, GlHost, shows the frames: x86-32 on the KK engine, and since 2026-11-25 ARM guests of 2.0+ on both
             // 32-bit engines, as on the native engine)
             if (openBridge) GlHost.surface(v)
-            else if (engine == Engine.KK) GlBridge.surface(v) else if (engine == Engine.N64 && kernel.gpuBridge64) GlHost.surface(v)
+            else if (engine == Engine.KK) GlBridge.surface(v) else if (engine == Engine.N64 && supportsNativeGpuBridge) GlHost.surface(v)
         }
 
     /** Added for AEmulator Plus (2026-11-25): this guest draws through the open GPU bridge (GlHost) and not through the engine's glserverd, see [OpenGl] */
+    val supportsNativeGpuBridge: Boolean get() =
+        kernel.gpuBridge64 && (img.api !in listOf(22, 24) || img.arch == GuestArch.ARM)
+
     private val openBridge: Boolean get() = OpenGl.any(ctx, img, paths.dir)
 
     private val lines = CopyOnWriteArrayList<String>()
@@ -242,6 +245,7 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
     /** Android 1.0-2.1 take the card state from this property (Settings > Storage shows "unknown" without it) */
     private fun setStorageState(v: String) { if (img.api in 1..7) props.put(VoldStub.STATE_PROP, v) }
     var onFrame: (() -> Unit)? = null
+    @Volatile var screenTiming: (() -> String)? = null
     val frames = FrameBell(paths, ::log) { onFrame?.invoke() }
     private val events = EventsSink(paths, ::log)
     private val logd = LogdSink(paths, ::log)
@@ -843,8 +847,13 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         // TreeFixer.installPure32GpuBridge put next to the 32-bit SwiftShader
         // (VM settings > Record GL calls: the host renderer keeps its recent calls for the log export; set before any start below)
         if (!GlHost.trace(s.gpu && s.glTrace) && s.gpu && s.glTrace) log("GL call recording: not applied, libaemugl.so predates it (rebuild it: sh native/glbridge/build.sh)")
-        val pure32Gpu = engine == Engine.N64 && isPure32Tree(paths.root) && File(paths.root, "${kernel.eglDir32}/libGLES_aemu.so").isFile
-        if (engine == Engine.N64 && kernel.gpuBridge64 && s.gpu &&
+        val pure32Firmware = engine == Engine.N64 && isPure32Tree(paths.root)
+        val pure32Gpu = pure32Firmware && File(paths.root, "${kernel.eglDir32}/libGLES_aemu.so").isFile
+        val legacyFramebufferGpu = engine == Engine.N64 && img.arch == GuestArch.ARM && img.api in 22..25 &&
+            !pure32Firmware && listOf("system/lib64/hw", "vendor/lib64/hw", "system/vendor/lib64/hw").none { dir ->
+                File(paths.root, dir).listFiles().orEmpty().any { it.isFile && it.name.startsWith("hwcomposer.") && it.name.endsWith(".so") }
+            }
+        if (engine == Engine.N64 && supportsNativeGpuBridge && s.gpu &&
             (pure32Gpu || File(paths.root, "${kernel.eglDir}/libGLES_aemu.so").isFile)) {
             // Added for AEmulator Plus (2026-11-19): the chip the VM reports also names its GPU (blank = the phone's real GPU strings)
             val gpuSpoof = GlHost.identity(fixer.soc.gpuVendor, fixer.soc.gpuRenderer)
@@ -1098,9 +1107,16 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         // or the phone's maximum when the chosen one is above it. Only with the GPU bridge: SwiftShader cannot draw frames that fast.
         run {
             val rr = RefreshRate.resolve(s.fbHz, RefreshRate.hostHz(ctx), glBridge)
+
             overrides["ro.aemu.refresh_hz"] = rr.reported.toString()
             overrides["ro.aemu.refresh_tick_hz"] = rr.tick.toString()
-            if (rr.reported != RefreshRate.DEFAULT_HZ || rr.tick != RefreshRate.DEFAULT_HZ)
+            if (legacyFramebufferGpu && rr.tick != RefreshRate.DEFAULT_HZ && s.width > 0 && s.height > 0) {
+                val pixelsPerSecond = s.width.toLong() * s.height * rr.tick
+                val pixelClock = (1_000_000_000_000L + pixelsPerSecond / 2) / pixelsPerSecond
+
+                File(paths.root, "dhd.fbgeom").writeText("${s.width} ${s.height} $pixelClock\n")
+                log("display: framebuffer refresh target ${rr.tick} Hz")
+            } else if (rr.reported != RefreshRate.DEFAULT_HZ || rr.tick != RefreshRate.DEFAULT_HZ)
                 log("display: reports ${rr.reported} Hz, vsync ticks at ${rr.tick} Hz" + if (rr.capped) " (the phone's display tops out there)" else "")
         }
         if (glBridge) {
@@ -1130,7 +1146,11 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
                 // engine's HWC2 module shows the host's frame (direct mode, OP_PRESENT) instead of copying guest memory - which nothing wrote
                 // to - into fb0 (fb0 held only 000000ff pixels, the screen stayed black). Mode 1 (the old value here) cannot work without
                 // SwiftShader: the compositor was on the GPU all the same, with no note to carry its frame to the screen.
-                else kernel.gpuBridgeMode
+                else if (legacyFramebufferGpu) "3" else kernel.gpuBridgeMode
+            if (legacyFramebufferGpu && overrides["debug.aemu.gl"] == "3") {
+                overrides["ro.aemu.gl_fb_direct"] = "1"
+                log("GPU bridge: direct framebuffer presentation requested")
+            }
             if (pure32Gpu && overrides["debug.aemu.gl"] == "2" && !pure32HwcShowsGpuFrames(paths.root))
                 log("GPU (32-bit firmware): this tree's hwcomposer only copies guest memory to fb0 (no direct mode), compositor stays on SwiftShader")
             if (pure32Gpu) log("GPU (32-bit firmware): debug.aemu.gl=${overrides["debug.aemu.gl"]}" + when (overrides["debug.aemu.gl"]) {
@@ -1142,6 +1162,7 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
             // GLES 3.0, or 3.1 when the phone's contexts have it (the renderer says "ES 3.1 to the guest")
             overrides["ro.opengles.version"] = if (glInfo.contains("ES 3.1 to the guest")) "196609" else "196608"
         }
+        fixer.restoreLegacyGpuGralloc()
         // ART first boot compiles every app with dex2oat under qemu (minutes, single-threaded): by default only
         // skip it (verify-none: ART verifies classes lazily when an app runs) and use several threads; "full compilation" in the settings keeps machine code
         // Modified for AEmulator Plus (2026-11-17): our own "disable dex2oat" stub is put aside first, so that the wrappers

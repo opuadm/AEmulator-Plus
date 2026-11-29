@@ -278,6 +278,7 @@ open class VmActivity : ComponentActivity() {
     private var adbdListener: ((Boolean) -> Unit)? = null
     private var logListener: ((String) -> Unit)? = null
     private var frameCallback: (() -> Unit)? = null
+    private var screenTimingCallback: (() -> String)? = null
     private var ledListener: ((app.aemu.core.Lights.Led?) -> Unit)? = null
     private var cutoutInsets = androidx.core.graphics.Insets.NONE
     private var orientationListener: android.view.OrientationEventListener? = null
@@ -405,6 +406,7 @@ open class VmActivity : ComponentActivity() {
         // Added for AEmulator Plus (2026-11-20): the phone's display is asked to run at the rate the guest ticks at (a guest at 90 Hz on a
         // phone that idles at 60), for the window and, from Android 11, for the guest's own surface.
         val refreshTick = app.aemu.core.RefreshRate.resolve(s.fbHz, app.aemu.core.RefreshRate.hostHz(this), s.gpu).tick
+        val hostDisplay = windowManager.defaultDisplay
         window.attributes = window.attributes.apply { preferredRefreshRate = refreshTick.toFloat() }
         surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
             private fun hintRate(h: SurfaceHolder) {
@@ -428,7 +430,9 @@ open class VmActivity : ComponentActivity() {
         guestW = gw; guestH = gh
         guest = GuestScreen(this, gw, gh).apply {
             input = vm.input
+            hostRefreshRate = { hostDisplay.mode.refreshRate }
             fb = if (vm.recoveryMode) app.aemu.core.RecoveryImage.fb(vm.paths) else vm.paths.fb
+            if (vm.recoveryMode) framebufferPage = app.aemu.core.RecoveryImage.framebufferPage(vm.paths)
             if (vm.recoveryMode || vm.nativeUi) pages = 2
             // Android 0.9 / 1.0 / 1.1: libagl pages between two halves of fb0 (the translator reports yres_virtual = 2 * yres, see LegacyFirmware.API1_TRANSLATOR)
             if (!vm.recoveryMode && !vm.nativeUi && vm.engine == app.aemu.core.Engine.KK && vm.img.arch == app.aemu.core.GuestArch.ARM && vm.img.api in 1..2) pages = 2
@@ -439,7 +443,7 @@ open class VmActivity : ComponentActivity() {
         val useBridge = vm.engine == Engine.KK && s.gpu && !vm.recoveryMode && !vm.nativeUi && vm.img.api < 21
         // the arm64 engine's GLES bridge shows SurfaceFlinger's frames in the same view, straight from the GPU; until
         // the first of them (and with the software renderer) the screen is fb0 as before
-        val direct = vm.engine == Engine.N64 && vm.kernel.gpuBridge64 && s.gpu && !vm.recoveryMode
+        val direct = vm.engine == Engine.N64 && vm.supportsNativeGpuBridge && s.gpu && !vm.recoveryMode
         if (direct) { surfaceView.holder.setFixedSize(gw, gh); guest.direct = { app.aemu.core.GlHost.presented() } }
         surfaceView.visibility = if (useBridge || direct) View.VISIBLE else View.GONE
         guest.passthrough = useBridge
@@ -559,8 +563,10 @@ open class VmActivity : ComponentActivity() {
         }
         root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateGuestLayout?.invoke() }
 
-        frameCallback = { guest.rings++; guest.poke() }
+        frameCallback = guest::framePosted
         vm.onFrame = frameCallback
+        screenTimingCallback = { "requested_hz=$refreshTick\n" + guest.frameTiming() }
+        vm.screenTiming = screenTimingCallback
         state = vm.state
         logLines.addAll(vm.lines().takeLast(200))
         stateListener = { st: GuestVm.State -> runOnUiThread { state = st } }
@@ -751,6 +757,7 @@ open class VmActivity : ComponentActivity() {
             // a window that goes (tab minimized) leaves the machine running: take this window's hooks off it
             vm.resurface = null
             if (vm.onFrame === frameCallback) vm.onFrame = null
+            if (vm.screenTiming === screenTimingCallback) vm.screenTiming = null
             stateListener?.let { vm.removeOnState(it) }
             adbdListener?.let { vm.removeOnAdbd(it) }
             logListener?.let { vm.removeOnLog(it) }

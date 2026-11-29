@@ -417,23 +417,35 @@ struct sockaddr_un { u16 family; char path[108]; };
 
 // /dev/graphics/fb0 is a plain file of two RGBX pages (the app's screen view maps it); the guest's gralloc asks
 // the usual fbdev questions, answered here from <root>/dhd.fbgeom ("width height").
-static u32 g_fbw, g_fbh;
+static u32 g_fbw, g_fbh, g_fb_pixel_clock;
 
 static void fb_geom(void) {
     char p[600], t[64];
+    const char *q;
+    long fd, n;
+    u32 w, h;
+    u64 pixel_clock;
+
     memcpy(p, g_root, g_rootlen); memcpy(p + g_rootlen, "/dhd.fbgeom", 12);
-    long fd = S4(NR_openat, AT_FDCWD, p, 0, 0);
+    fd = S4(NR_openat, AT_FDCWD, p, 0, 0);
     g_fbw = 720; g_fbh = 1280;
     if (fd < 0) return;
-    long n = S3(NR_read, fd, t, sizeof t - 1);
+    n = S3(NR_read, fd, t, sizeof t - 1);
     S1(NR_close, fd);
     if (n <= 0) return;
     t[n] = 0;
-    const char *q = t; u32 w = (u32)atou(q);
+    q = t;
+    w = (u32)atou(q);
     while (*q >= '0' && *q <= '9') q++;
     while (*q == ' ') q++;
-    u32 h = (u32)atou(q);
-    if (w && h) { g_fbw = w; g_fbh = h; }
+    h = (u32)atou(q);
+    if (!w || !h) return;
+    g_fbw = w;
+    g_fbh = h;
+    while (*q >= '0' && *q <= '9') q++;
+    while (*q == ' ') q++;
+    pixel_clock = atou(q);
+    if (pixel_clock <= 0xffffffffu) g_fb_pixel_clock = (u32)pixel_clock;
 }
 
 static long fb_ioctl(u32 cmd, u64 arg) {
@@ -444,6 +456,7 @@ static long fb_ioctl(u32 cmd, u64 arg) {
         memset(v, 0, 160);
         v[0] = g_fbw; v[1] = g_fbh; v[2] = g_fbw; v[3] = g_fbh; v[6] = 32;   // one page: gralloc copies each frame in on post
         v[8] = 0; v[9] = 8; v[11] = 8; v[12] = 8; v[14] = 16; v[15] = 8; v[17] = 24; v[18] = 8;   // R, G, B, A
+        v[25] = g_fb_pixel_clock;
         return 0;
     }
     case 0x4602: {                              // FBIOGET_FSCREENINFO

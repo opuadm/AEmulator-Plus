@@ -919,6 +919,25 @@ class TreeFixer(
         f.isFile && String(f.readBytes(), Charsets.ISO_8859_1).contains(text)
     }.getOrDefault(false)
 
+    fun restoreLegacyGpuGralloc() {
+        if (engine != Engine.N64 || img.arch != GuestArch.ARM || img.api != 22) return
+        for (lib in listOf("lib64", "lib")) {
+            val module = File(root, "system/$lib/hw/gralloc.default.so")
+            val original = File(root, "system/$lib/libgralloc_legacy_original.so")
+            if (original.isFile && contains(module, "AEmulator gralloc (legacy GPU buffers)")) runCatching {
+                val temporary = File.createTempFile("gralloc-", ".so", module.parentFile)
+                try {
+                    original.copyTo(temporary, overwrite = true)
+                    temporary.setReadable(true, false)
+                    temporary.setExecutable(true, false)
+                    Os.rename(temporary.path, module.path)
+                } finally {
+                    temporary.delete()
+                }
+            }.onFailure { log("GPU buffer allocator restore failed: ${it.message}") }
+        }
+    }
+
     private fun exynosLibgui(lib: String): Boolean = runCatching {
         String(File(root, "system/$lib/libgui.so").readBytes(), Charsets.ISO_8859_1).contains("invalid gralloc handle (at %p)")
     }.getOrDefault(false)
@@ -1051,6 +1070,18 @@ class TreeFixer(
             val had = files[n]
             if (!guest64 && had != null && is64BitElf(asset) && !is64BitElf(had)) continue
             files[n] = asset
+        }
+        if (guest64 && !foreign && (kernel == Kernel64.A5_1 || kernel == Kernel64.A7_0)) {
+            val gpuBridge = "system#lib64#egl#libGLES_aemu.so"
+            val gpuAsset = "engines/n64-23/$gpuBridge"
+            val emulationDriver = File(root, "${kernel.eglDir}/libGLES_emulation.so")
+
+            if (EngineAssets.exists(ctx, gpuAsset)) {
+                files.putIfAbsent(gpuBridge, gpuAsset)
+                if (kernel == Kernel64.A7_0 && emulationDriver.isFile && sameContent(gpuAsset, emulationDriver)) {
+                    emulationDriver.delete()
+                }
+            }
         }
         // Added for AEmulator Plus (2026-11-01). A layer with an arm32/ directory but no arm64/ one (engines/n64-34: the plain
         // files are the 64-bit programs) hands a 64-bit guest the arm32 file of the same name, because EngineAssets.layerFiles
