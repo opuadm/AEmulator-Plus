@@ -50,15 +50,99 @@ data class SkinPoint(val x: Float, val y: Float) {
     }
 }
 
-/** A hardware key drawn on the skin (Back, Home, Menu...): touching that part of the picture presses the key. */
-data class SkinKey(val button: NavButton, val area: SkinRect) {
-    fun toJson(): JSONObject = JSONObject().put("key", button.id).put("area", area.toJson())
+/** The floating windows whose keys a skin can draw on its own picture instead. */
+enum class PadGroup(val prefix: String) { KEYBOARD("kbd"), KEYPAD("keypad"), GAMEPAD("gamepad") }
+
+/**
+ * What touching a key zone of a skin does. [id] is what the skin file stores: the id of a [NavButton] ("back", "home"...), or
+ * "kbd:30" / "keypad:2" / "gamepad:307" (a key of the floating keyboard, keypad or Xperia Play gamepad: group and scan code),
+ * "spen" (the S-Pen switch), "spen_button" (the pen's side button) or "mode" (the skin's other display mode).
+ */
+sealed class SkinAction {
+    abstract val id: String
+    data class Nav(val button: NavButton) : SkinAction() { override val id get() = button.id }
+    /** A key of a floating window, drawn on the picture: it works like a bar key, but no window shows up. */
+    data class Pad(val group: PadGroup, val code: Int) : SkinAction() { override val id get() = "${group.prefix}:$code" }
+    object SPen : SkinAction() { override val id get() = "spen" }
+    object SPenButton : SkinAction() { override val id get() = "spen_button" }
+    object Mode : SkinAction() { override val id get() = "mode" }
+
+    companion object {
+        fun parse(id: String): SkinAction? {
+            when (id) { "spen" -> return SPen; "spen_button" -> return SPenButton; "mode" -> return Mode }
+            NavButton.entries.firstOrNull { it.id == id }?.let { return Nav(it) }
+            val group = PadGroup.entries.firstOrNull { id.startsWith(it.prefix + ":") } ?: return null
+            val code = id.substring(group.prefix.length + 1).toIntOrNull()?.takeIf { it in 1..767 } ?: return null
+            return Pad(group, code)
+        }
+    }
+}
+
+/** The keys the three floating windows have, so a skin can name them and the editor can list them. */
+object SkinPads {
+    fun keys(group: PadGroup): List<PadKey> = when (group) {
+        PadGroup.KEYBOARD -> VirtualKeyboardLayout.rows.flatten().distinctBy { it.code }.map { PadKey(it.label, it.code) }
+        PadGroup.KEYPAD -> listOf(Keypad.softLeft, Keypad.softRight, Keypad.call, Keypad.end, Keypad.up, Keypad.down, Keypad.left,
+            Keypad.right, Keypad.ok) + Keypad.digits
+        PadGroup.GAMEPAD -> XperiaPlayPad.all
+    }
+
+    fun label(group: PadGroup, code: Int): String = keys(group).firstOrNull { it.code == code }?.label ?: code.toString()
+}
+
+/** A key drawn on the skin (Back, Home, Menu, a keyboard key, the S-Pen switch...): touching that part of the picture does it. */
+data class SkinKey(val action: SkinAction, val area: SkinRect) {
+    constructor(button: NavButton, area: SkinRect) : this(SkinAction.Nav(button), area)
+
+    fun toJson(): JSONObject = JSONObject().put("key", action.id).put("area", area.toJson())
 
     companion object {
         fun fromJson(o: JSONObject): SkinKey? {
-            val button = NavButton.entries.firstOrNull { it.id == o.optString("key") } ?: return null
-            return SkinRect.fromJson(o.optJSONArray("area"))?.let { SkinKey(button, it) }
+            val action = SkinAction.parse(o.optString("key")) ?: return null
+            return SkinRect.fromJson(o.optJSONArray("area"))?.let { SkinKey(action, it) }
         }
+    }
+}
+
+/**
+ * One look of a skin: the part of a [VmTheme] that differs between its two display modes (see [VmTheme.skinAlt]). The picture
+ * names are files in the themes folder (or assets of the skin pack), like [VmTheme.frameImage].
+ */
+data class SkinMode(
+    val frameImage: String? = null,
+    val skinScreen: SkinRect? = null,
+    /** the shape the screen area keeps in the editor; the guest's own size is the skin's first look's */
+    val skinWidth: Int = 0,
+    val skinHeight: Int = 0,
+    val skinKeys: List<SkinKey> = emptyList(),
+    val skinLed: SkinPoint? = null,
+    val skinCutout: SkinCutout = SkinCutout.NONE,
+    val skinOverlay: String? = null,
+) {
+    val isSkin get() = frameImage != null && skinScreen != null
+
+    /** [t] wearing this look. */
+    fun applyTo(t: VmTheme): VmTheme = t.copy(frameImage = frameImage, skinScreen = skinScreen, skinWidth = skinWidth, skinHeight = skinHeight,
+        skinKeys = skinKeys, skinLed = skinLed ?: skinScreen?.let(SkinPoint::aboveScreen), skinCutout = skinCutout, skinOverlay = skinOverlay)
+
+    fun toJson(): JSONObject = JSONObject().put("frameImage", frameImage ?: JSONObject.NULL)
+        .put("skinScreen", skinScreen?.toJson() ?: JSONObject.NULL).put("skinWidth", skinWidth).put("skinHeight", skinHeight)
+        .put("skinKeys", JSONArray(skinKeys.map { it.toJson() })).put("skinLed", skinLed?.toJson() ?: JSONObject.NULL)
+        .apply {
+            if (skinCutout != SkinCutout.NONE) put("skinCutout", skinCutout.name)
+            if (skinOverlay != null) put("skinOverlay", skinOverlay)
+        }
+
+    companion object {
+        fun fromJson(o: JSONObject): SkinMode = SkinMode(
+            frameImage = if (o.isNull("frameImage")) null else o.optString("frameImage").takeIf { VmTheme.safeFileName(it) },
+            skinScreen = SkinRect.fromJson(o.optJSONArray("skinScreen")),
+            skinWidth = o.optInt("skinWidth").coerceIn(0, 8192), skinHeight = o.optInt("skinHeight").coerceIn(0, 8192),
+            skinKeys = o.optJSONArray("skinKeys")?.let { a -> List(a.length()) { a.optJSONObject(it)?.let(SkinKey::fromJson) }.filterNotNull().take(VmTheme.MAX_KEYS) } ?: emptyList(),
+            skinLed = SkinPoint.fromJson(o.optJSONArray("skinLed")),
+            skinCutout = SkinCutout.parse(o.optString("skinCutout")),
+            skinOverlay = if (o.isNull("skinOverlay")) null else o.optString("skinOverlay").takeIf { VmTheme.safeFileName(it) },
+        )
     }
 }
 
@@ -67,7 +151,7 @@ object DeviceSkin {
     val RESOLUTIONS = listOf(240 to 320, 320 to 480, 480 to 800, 480 to 854, 540 to 960, 720 to 1280, 768 to 1280, 800 to 1280, 1080 to 1920)
 
     /** Pixel rectangles of one layout, in the coordinates of the area the skin is drawn in. */
-    data class Layout(val image: Box, val screen: Box, val guest: Box, val keys: List<Pair<NavButton, Box>>,
+    data class Layout(val image: Box, val screen: Box, val guest: Box, val keys: List<Pair<SkinAction, Box>>,
                       /** centre of the LED in pixels, null = the skin gives none (the LED stays at the top centre) */
                       val led: Pair<Int, Int>? = null)
     data class Box(val left: Int, val top: Int, val width: Int, val height: Int) {
@@ -91,7 +175,7 @@ object DeviceSkin {
         val g = minOf(s.width.toFloat() / guestW.coerceAtLeast(1), s.height.toFloat() / guestH.coerceAtLeast(1))
         val gw = (guestW * g).roundToInt().coerceAtLeast(1); val gh = (guestH * g).roundToInt().coerceAtLeast(1)
         return Layout(Box(ix.roundToInt(), iy.roundToInt(), iw.roundToInt(), ih.roundToInt()), s,
-            Box(s.left + (s.width - gw) / 2, s.top + (s.height - gh) / 2, gw, gh), keys.map { it.button to box(it.area) },
+            Box(s.left + (s.width - gw) / 2, s.top + (s.height - gh) / 2, gw, gh), keys.map { it.action to box(it.area) },
             led?.let { (ix + it.x * iw).roundToInt() to (iy + it.y * ih).roundToInt() })
     }
 

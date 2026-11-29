@@ -588,4 +588,6 @@
     <string name="nav_hide">Skrij vrstico gumbov Androida</string>
     <string name="vs_gl_trace">Snemaj klice GL (za poročila o napakah)</string>
     <string name="vs_gl_trace_sub">V pomnilniku hrani zadnjih 16 000 klicev mostu GPU z napako GL in stanjem vsakega izrisa ter jih doda v izvoz dnevnika kot gl-trace.txt. Rahlo upočasni izrisovanje, zato naj bo običajno izklopljeno. Odprite zaslon, ki se riše napačno, nato izvozite dnevnike. Velja ob naslednjem zagonu.</string>
+    <string name="vs_folder_share">Skupna raba mape</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

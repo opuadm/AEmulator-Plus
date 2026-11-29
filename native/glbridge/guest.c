@@ -450,6 +450,24 @@ static void e_draw(GLenum mode, GLint first, GLsizei count, GLenum type, const v
     struct ts *T = TS();
     struct gstate *g = G();
     if (count <= 0) return;
+    /* Android 2.1's RenderScript (the stock launcher's 3D all-apps list) makes its mesh buffers (glGenBuffers, glBufferData) when the
+     * program hands the mesh over, and never again. When its first Surface has no window yet, there is no GL context at that time and
+     * the buffer names stay 0 for good. The mesh is then drawn with no buffer bound and what is an offset into a buffer (0, 2, 12...)
+     * where a memory address belongs: glDrawElements(.., GL_UNSIGNED_SHORT, 0). No program ever passes a pointer into the first page
+     * of the address space as real vertex or index data, so such a draw is dropped (the mesh stays out of the picture) instead of
+     * being read from address 0, which killed the whole process (the launcher) with signal 11 the moment the list was opened. */
+    {
+        int bad = type && !g->elem && (uintptr_t)indices < 0x1000;
+        for (int i = 0; !bad && i < 16; i++) {
+            struct attr *a = &g->attr[i];
+            if (a->on && !a->buf && a->ptr && (uintptr_t)a->ptr < 0x1000) bad = 1;
+        }
+        if (bad) {
+            static int said;
+            if (said < 5) { said++; LOG("a draw is dropped: its buffers were never made (no GL context when the program uploaded them)"); }
+            return;
+        }
+    }
     uint32_t isz = type ? (type == 0x1401 ? 1u : type == 0x1403 ? 2u : 4u) : 0, ibytes = isz * (uint32_t)count;
     void *fetched = 0;
     int vfirst = first, vcount = count;
@@ -1075,6 +1093,8 @@ static void *ss_open(const char *name) {
     }
     return 0;
 }
+static void imp_glGenBuffers(GLsizei n, GLuint *buffers);
+static void imp_glGenTextures(GLsizei n, GLuint *textures);
 static void ss_load(void) {
     pthread_mutex_lock(&g_lock);
     if (!SS.up) {
@@ -1095,6 +1115,15 @@ static void ss_load(void) {
             f = SS.v1 ? dlsym(SS.v1, kNames[i]) : 0;
             SS.t1[i] = f ? f : (void *)nothing;
             SS.enc[i] = kEnc[i] ? kEnc[i] : (void *)not_carried;
+        }
+        /* No software renderer: the table of "no context is current" answered every call with nothing, so an object made
+         * before the program's first context (see implicit_enter) came out as name 0 for good. These two now go to the
+         * thread's implicit context. */
+        if (!SS.egl || !SS.v2) {
+            SS.t2[IDX_glGenBuffers] = (void *)imp_glGenBuffers;
+            SS.t2[IDX_glGenTextures] = (void *)imp_glGenTextures;
+            SS.t1[IDX_glGenBuffers] = (void *)imp_glGenBuffers;
+            SS.t1[IDX_glGenTextures] = (void *)imp_glGenTextures;
         }
         /* Calls that only inform tools (the guest's libEGL offers GL_EXT_debug_marker itself and programs use it) have no effect on
          * the picture: taken and dropped, not reported as missing. */
@@ -1643,8 +1672,58 @@ EXPORT EGLBoolean eglBindTexImage(EGLDisplay d, EGLSurface s, EGLint b) { (void)
 EXPORT EGLBoolean eglReleaseTexImage(EGLDisplay d, EGLSurface s, EGLint b) { (void)d; (void)s; (void)b; t_err = EGL_BAD_SURFACE; return 0; }
 EXPORT EGLBoolean eglCopyBuffers(EGLDisplay d, EGLSurface s, void *target) { (void)d; (void)s; (void)target; t_err = EGL_BAD_SURFACE; return 0; }
 
+/* ---- the implicit context ----
+ * Android 2.1's RenderScript (the stock launcher's 3D all-apps list) builds its textures and mesh buffers (glGenTextures,
+ * glGenBuffers, glTexImage2D, glBufferData) as soon as the program hands them over, but makes its EGL context only when its
+ * SurfaceView first has a window. On a phone whose first Surface is valid that is always before the first upload; here the
+ * launcher's first Surface can come without a window (setSurface w h 0x0) and the window later or not at all. A GL call made
+ * with no context is undefined, and the driver of the phone ignored it: the names stayed 0 and the list was drawn from
+ * nothing (a NULL index pointer: SIGSEGV). So the first object-making call a thread makes while no context is current gets a
+ * GLES 1 context of its own on the host (no window: the host draws such a context into its own small buffer), made current
+ * for the thread, and the calls go on into it. The first GLES 1 context the thread then creates without sharing IS this
+ * context (eglCreateContext hands it over), so the textures and buffers are there when it is made current with a window. */
+static __thread struct ectx *t_imp;
+static int implicit_enter(void) {
+    struct ts *T = ts_get();
+    if (!T) return 0;
+    if (T->ctx) return 1;
+    struct ectx *c = t_imp;
+    if (!c) {
+        c = calloc(1, sizeof(*c));
+        if (!c) return 0;
+        c->version = 1; c->bridged = 1; c->g.p_align = c->g.u_align = 4;
+        begin(T, OP_CTX_CREATE, 8, 8); put32(T, 0); put32(T, 1);
+        rsync(T);
+        c->host = get32v(T);
+        c->g.root = c->host;
+        if (!c->host) { free(c); return 0; }
+        t_imp = c;
+        char name[17] = "";
+        thread_name(name);
+        LOG("a GLES 1 context (%u) for GL calls made with no context, thread %s", c->host, name);
+    }
+    begin(T, OP_MAKE_CURRENT, 20, 20);
+    put32(T, c->host); put32(T, 0); put32(T, 0); put32(T, 0); put32(T, 0);
+    rsync(T);
+    if (!get32v(T)) { LOG("the host did not make context %u current", c->host); return 0; }
+    c->current++;
+    T->ctx = c; T->draw = T->read = 0;
+    t_tbl = SS.enc1;
+    return 1;
+}
+static void imp_glGenBuffers(GLsizei n, GLuint *buffers) { if (implicit_enter()) e_glGenBuffers(n, buffers); }
+static void imp_glGenTextures(GLsizei n, GLuint *textures) { if (implicit_enter()) e_glGenTextures(n, textures); }
+
 /* ---- contexts ---- */
 EXPORT EGLContext eglCreateContext(EGLDisplay d, EGLConfig cfg, EGLContext share, const EGLint *attribs) {
+    if (!share && t_imp && attr_of(attribs, 0x3098 /* EGL_CONTEXT_CLIENT_VERSION */, 1) == t_imp->version) {
+        struct ectx *i = t_imp;
+        t_imp = 0;
+        i->dpy = d; i->cfg = cfg;
+        LOG("the context made for GL calls with no context (%u) is the program's own now", i->host);
+        crash_logger_install();
+        return i;
+    }
     struct ectx *sh = share, *c = calloc(1, sizeof(*c));
     if (!c) { t_err = EGL_BAD_ALLOC; return 0; }
     c->version = attr_of(attribs, 0x3098 /* EGL_CONTEXT_CLIENT_VERSION */, 1);

@@ -40,7 +40,7 @@ enum {
     NR_setresgid = 149, NR_getresgid = 150, NR_setfsuid = 151, NR_setfsgid = 152, NR_getgroups = 158, NR_setgroups = 159,
     NR_seccomp = 277,
     NR_prctl = 167, NR_getpid = 172, NR_getuid = 174, NR_geteuid = 175, NR_getgid = 176, NR_getegid = 177, NR_gettid = 178,
-    NR_socket = 198, NR_socketpair = 199, NR_bind = 200, NR_listen = 201, NR_connect = 203, NR_getsockname = 204, NR_sendto = 206, NR_setsockopt = 208, NR_getsockopt = 209,
+    NR_socket = 198, NR_socketpair = 199, NR_bind = 200, NR_listen = 201, NR_connect = 203, NR_getsockname = 204, NR_getpeername = 205, NR_sendto = 206, NR_setsockopt = 208, NR_getsockopt = 209,
     NR_shutdown = 210, NR_sendmsg = 211, NR_recvmsg = 212, NR_munmap = 215, NR_execve = 221, NR_mmap = 222, NR_mprotect = 226,
     NR_renameat2 = 276, NR_memfd_create = 279, NR_statx = 291, NR_faccessat2 = 439,
 };
@@ -90,6 +90,11 @@ static char g_props[512];       // host file behind /dev/__properties__
 static char g_exe[PATH_MAX];    // guest view of the running program
 static int g_selinux;           // this program is shown a (permissive) SELinux: see /sys/fs/selinux/status
 static int g_uid, g_gid;        // the ids the guest believes it has (the effective ones)
+// Added for AEmulator Plus (2026-11-28): the emulated TUN hub's socket (AEMU64_TUND), see tunemu.h. Empty: no emulated TUN.
+#define TUN_SOCK_DECLARED
+static char g_tunsock[108];
+static char g_tunflag[300];      // AEMU64_TUNFLAG: while this host file exists, the guest's connections go through the tunnel (tunemu.h)
+static char g_tunexempt[80];     // AEMU64_TUNEXEMPT: guest uids whose sockets are never captured
 static int g_ruid, g_rgid;      // ...and its real ones
 static u32 g_real_uid;
 static char g_qemu[512];        // translator for the firmware's 32-bit programs (AEMU64_QEMU): qemu-arm, or qemu-i386 for an x86 firmware
@@ -505,12 +510,113 @@ static void ids_put(void) {
     S3(NR_write, fd, t, o); S1(NR_close, fd);
 }
 
+// Added for AEmulator Plus (2026-11-29): the pid of the parent of a process that started less than 3 seconds ago, when that parent is a
+// zygote (cmdline starts with "zygote": zygote64, zygote_next...); 0 otherwise. stat field 4 = ppid, field 22 = start time (100 Hz).
+static long young_zygote_child(long pid, int any) {
+    char p[40], d[24], b[1024];
+    memcpy(p, "/proc/", 6); char *n = utoa((u64)pid, d + sizeof d); u64 o = 6; memcpy(p + o, n, slen(n)); o += slen(n); memcpy(p + o, "/stat", 6);
+    long fd = S4(NR_openat, AT_FDCWD, p, 02000000, 0);
+    if (fd < 0) return 0;
+    long r = S3(NR_read, fd, b, sizeof b - 1); S1(NR_close, fd);
+    if (r <= 0) return 0;
+    b[r] = 0;
+    // [any]: the process exists and that is all that is asked (no uptime, parent or command line is read: see status_open)
+    if (any) return pid;
+    char *q = b + r; while (q > b && *q != ')') q--;
+    if (*q != ')') return 0;
+    int field = 2; long ppid = 0; u64 start = 0;
+    for (q++; *q; q++) if (*q == ' ') {
+        field++;
+        if (field == 4) ppid = (long)atou(q + 1);
+        if (field == 22) { start = atou(q + 1); break; }
+    }
+    if (field != 22 || ppid <= 1) return 0;
+    fd = S4(NR_openat, AT_FDCWD, "/proc/uptime", 02000000, 0);
+    if (fd < 0) return 0;
+    r = S3(NR_read, fd, b, 63); S1(NR_close, fd);
+    if (r <= 0) return 0;
+    b[r] = 0;
+    u64 up = atou(b) * 100; char *f = b; while (*f && *f != '.') f++;
+    if (*f == '.' && f[1] >= '0' && f[1] <= '9' && f[2] >= '0' && f[2] <= '9') up += (u64)((f[1] - '0') * 10 + (f[2] - '0'));
+    // Modified for AEmulator Plus (2026-11-29): 10 s instead of 3 s (a loaded phone takes longer from fork to setresuid()).
+    if (up < start || up - start >= 1000) return 0;
+    memcpy(p, "/proc/", 6); n = utoa((u64)ppid, d + sizeof d); o = 6; memcpy(p + o, n, slen(n)); o += slen(n); memcpy(p + o, "/cmdline", 9);
+    fd = S4(NR_openat, AT_FDCWD, p, 02000000, 0);
+    if (fd < 0) return 0;
+    // Modified for AEmulator Plus (2026-11-29): the whole command line is read and searched. The Rust zygote of 17 (zygote_next) and
+    // the app zygote it forks (Chrome's, WebView's) are started through this runner, so their command line begins with the host path
+    // of libaemu64_37.so (more than 100 bytes) and "zygote" comes after it: looking only at the first 40 bytes found nothing, the
+    // spawned child (an isolated sandbox process of Chrome / WebView) got no wait, ActivityManager read the phone's uid 10592 and
+    // killed it ("Bad startResult ... actual UID 10592 (expected UID 90001)"): every page of Chrome and every WebView renderer died.
+    r = S3(NR_read, fd, b, sizeof b - 1); S1(NR_close, fd);
+    if (r < 6) return 0;
+    b[r] = 0;
+    for (long i = 0; i + 6 <= r; i++) if (pre(b + i, "zygote")) return ppid;
+    return 0;
+}
+
+// the ids a process left (see ids_put); 0 when it has left none
+static int ids_read(long pid, u64 id[2]) {
+    char p[512], t[48];
+    if (!ids_path(p, pid)) return 0;
+    long fd = S4(NR_openat, AT_FDCWD, p, 02000000, 0);
+    if (fd < 0) return 0;
+    long n = S3(NR_read, fd, t, sizeof t - 1); S1(NR_close, fd);
+    if (n <= 0) return 0;
+    t[n] = 0;
+    id[0] = atou(t); id[1] = 0; char *g = t; while (*g && *g != ' ') g++; if (*g) id[1] = atou(g + 1);
+    return 1;
+}
+
+// Added for AEmulator Plus (2026-11-29): one line per wait of status_open (at most 150 a boot) in dev/aemu-xattr.log, which the log
+// bundle carries: which child, which zygote parent, how long the wait was (10 ms steps) and whether the child's ids arrived.
+static void ids_wait_log(long pid, long zy, int steps, int got) {
+    static int cnt;
+    if (!g_rootlen || g_rootlen > 400 || cnt >= 150) return;
+    cnt++;
+    char f[600], l[160], d[24]; u64 o = 0; char *s;
+    memcpy(f, g_root, g_rootlen); memcpy(f + g_rootlen, "/dev/aemu-xattr.log", 20);
+    long fd = S4(NR_openat, AT_FDCWD, f, 02101, 0666);
+    if (fd < 0) return;
+    memcpy(l, "ids-wait pid=", 13); o = 13; s = utoa((u64)pid, d + sizeof d); memcpy(l + o, s, slen(s)); o += slen(s);
+    memcpy(l + o, " zygote=", 8); o += 8; s = utoa((u64)zy, d + sizeof d); memcpy(l + o, s, slen(s)); o += slen(s);
+    memcpy(l + o, " steps=", 7); o += 7; s = utoa((u64)steps, d + sizeof d); memcpy(l + o, s, slen(s)); o += slen(s);
+    memcpy(l + o, got ? " ids=yes\n" : " ids=NONE\n", got ? 10 : 11); o += got ? 9 : 10;
+    S3(NR_write, fd, l, o); S1(NR_close, fd);
+}
+
 // in and out: PATH_MAX each
 static long status_open(const char *path, char *in, char *out) {
     char p[512], t[48];
     long pid = path[6] >= '0' && path[6] <= '9' ? (long)atou(path + 6) : S0(NR_getpid);
     if (!ids_path(p, pid)) return -1;
-    long fd = S4(NR_openat, AT_FDCWD, p, 02000000, 0);
+    long fd; long zp = 0;
+    {
+        // a child that a zygote has just forked answers its spawn request before it calls setresuid() (which is where its ids are
+        // left): ActivityManager reads the uid at once and kills the start if it is not the one it asked for ("Bad startResult ...
+        // actual UID 10592 / 0"). Until the child has ids of its own (not the file of nobody, not the zygote's), wait for them.
+        long zy = young_zygote_child((long)atou(path + 6), 0);
+        // Added for AEmulator Plus (2026-11-29): a log of 0.0.0.3.17 (Android 17) had \"Bad startResult ... actual UID 10592 (expected UID 90001)\"
+        // for Chrome's sandboxed processes (spawned by zygote_next) and not one \"ids-wait\" line in the whole boot, so the test above
+        // found nothing for any child (its parent, its age or /proc/uptime: not known). A live process that has left no ids yet is
+        // waited for as well, for 3 s at most; its line has zygote=0.
+        int anyp = 0;
+        if (!zy) { u64 c0[2]; if (!ids_read((long)atou(path + 6), c0)) { zy = young_zygote_child((long)atou(path + 6), 1); anyp = zy != 0; } }
+        if (zy) {
+            // Modified for AEmulator Plus (2026-11-29): a file of the child's own is enough. It is only written by the child's
+            // setresuid() (a forked child has none before that), so "same ids as the parent's" is a child that was given the
+            // parent's ids - waiting on that for the full time and then showing the phone's uid was always wrong. 5 s, not 3 s.
+            u64 ci[2]; int i, got = 0;
+            for (i = 0; i < (anyp ? 300 : 500); i++) {
+                if (ids_read((long)atou(path + 6), ci)) { got = 1; break; }
+                struct { long s, ns; } ts = { 0, 10000000 };      // 10 ms
+                S2(101 /* nanosleep */, &ts, 0);
+            }
+            ids_wait_log((long)atou(path + 6), anyp ? 0 : zy, i, got);
+        }
+        (void)zp;
+    }
+    fd = S4(NR_openat, AT_FDCWD, p, 02000000, 0);
     if (fd < 0) return -1;
     long n = S3(NR_read, fd, t, sizeof t - 1); S1(NR_close, fd);
     if (n <= 0) return -1;
@@ -904,13 +1010,16 @@ static long do_exec(const char *path, char *const argv[], char *const envp[]) {
         }
         *a++ = envp[i];
     }
-    static char e_root[540], e_props[540], e_binder[140], e_hwbinder[140], e_vndbinder[140], e_id[64], e_f[] = "AEMU64_F=1";
+    static char e_root[540], e_props[540], e_binder[140], e_hwbinder[140], e_vndbinder[140], e_id[64], e_f[] = "AEMU64_F=1", e_tund[140], e_tunflag[330], e_tunex[100];
     memcpy(e_root, "AEMU64_ROOT=", 12); memcpy(e_root + 12, g_root, g_rootlen + 1);
     *a++ = e_root;
     if (g_props[0]) { memcpy(e_props, "AEMU64_PROPS=", 13); memcpy(e_props + 13, g_props, slen(g_props) + 1); *a++ = e_props; }
     if (g_bsock[0]) { memcpy(e_binder, "AEMU64_BINDER=", 14); memcpy(e_binder + 14, g_bsock, slen(g_bsock) + 1); *a++ = e_binder; }
     if (g_hwbsock[0]) { memcpy(e_hwbinder, "AEMU64_HWBINDER=", 16); memcpy(e_hwbinder + 16, g_hwbsock, slen(g_hwbsock) + 1); *a++ = e_hwbinder; }
     if (g_vndbsock[0]) { memcpy(e_vndbinder, "AEMU64_VNDBINDER=", 17); memcpy(e_vndbinder + 17, g_vndbsock, slen(g_vndbsock) + 1); *a++ = e_vndbinder; }
+    if (g_tunsock[0]) { memcpy(e_tund, "AEMU64_TUND=", 12); memcpy(e_tund + 12, g_tunsock, slen(g_tunsock) + 1); *a++ = e_tund; }
+    if (g_tunflag[0]) { memcpy(e_tunflag, "AEMU64_TUNFLAG=", 15); memcpy(e_tunflag + 15, g_tunflag, slen(g_tunflag) + 1); *a++ = e_tunflag; }
+    if (g_tunexempt[0]) { memcpy(e_tunex, "AEMU64_TUNEXEMPT=", 17); memcpy(e_tunex + 17, g_tunexempt, slen(g_tunexempt) + 1); *a++ = e_tunex; }
     char t[24], *s = utoa((u64)g_uid, t + sizeof t); u64 o = 10;
     memcpy(e_id, "AEMU64_ID=", 10); memcpy(e_id + o, s, slen(s)); o += slen(s); e_id[o++] = ',';
     s = utoa((u64)g_gid, t + sizeof t); memcpy(e_id + o, s, slen(s) + 1);
@@ -941,8 +1050,8 @@ static long do_exec(const char *path, char *const argv[], char *const envp[]) {
 
 // ---------------------------------------------------------------------------------------------------- traps
 
-// The trap handler runs on whatever stack the guest thread has, including a 16 KB alternate signal stack with
-// the guest's own handler already on it. Path buffers therefore come from this pool, not from the stack.
+// The trap handler runs on a private stack of 128 KB (see on_sigsys), but one trap can nest in another handler's frames and
+// path buffers are PATH_MAX each: they come from this pool, not from the stack.
 #define NPB 48
 static char g_pb[NPB][3 * PATH_MAX];
 static volatile int g_pbbusy[NPB];
@@ -957,6 +1066,24 @@ static char *pb_get(void) {
     }
 }
 static void pb_put(char *b) { __atomic_store_n(&g_pbbusy[(b - g_pb[0]) / (3 * PATH_MAX)], 0, __ATOMIC_RELEASE); }
+
+// Added for AEmulator Plus (2026-11-29): the address getsockname()/getpeername() returned, as the guest wrote it
+// (a service's <name>.sock in the run directory is /dev/socket/<name>; any other host path is made a guest path)
+static void sockaddr_to_guest(struct sockaddr_un *sa, u32 *lenp) {
+    u64 l = sa->family == 1 && sa->path[0] ? slen(sa->path) : 0;
+    if (l > 5 && seq(sa->path + l - 5, ".sock")) {
+        u64 b = l - 5; while (b && sa->path[b - 1] != '/') b--;
+        char name[64]; u64 nl = l - 5 - b;
+        if (nl < sizeof name) {
+            memcpy(name, sa->path + b, nl); name[nl] = 0;
+            memcpy(sa->path, "/dev/socket/", 12); memcpy(sa->path + 12, name, nl + 1);
+            *lenp = (u32)(2 + 12 + nl + 1);
+        }
+    } else if (l) {
+        unxl(sa->path);
+        *lenp = (u32)(2 + slen(sa->path) + 1);
+    }
+}
 
 static long unix_addr(long nr, long fd, const struct sockaddr_un *sa, u64 len, char *pb) {
     if (sa && len > 2 && sa->family == 1 && sa->path[0] == '/') {
@@ -1180,6 +1307,7 @@ static long send_retry(long nr, const long *a0) {
 }
 
 #include "../vmount.h"
+#include "../tunemu.h"          // Added for AEmulator Plus (2026-11-28): emulated /dev/net/tun
 
 static long trap2_base(long nr, long *a, void *uc, char **pbp) {
     int err = 0;
@@ -1207,6 +1335,7 @@ static long trap2_base(long nr, long *a, void *uc, char **pbp) {
                 if (seq(P(1), "/dev/dma_heap/system") || seq(P(1), "/dev/dma_heap/system-uncached"))
                     return S2(NR_memfd_create, "aemu-dmaheap", (a[2] & 02000000) ? 1 : 0);
                 if (seq(P(1), "/dev/binder") || seq(P(1), "/dev/hwbinder") || seq(P(1), "/dev/vndbinder")) return binder_open(a[2], P(1));
+                if (tun_is_node(P(1))) return tun_open(a[2]);     // Added for AEmulator Plus (2026-11-28): see tunemu.h
                 if (seq(P(1), "/dev/input/aemu-touchpad")) return input_open_at(g_pad, IN_PAD, a[2]);
                 if (seq(P(1), "/dev/input/aemu-keyboard")) return input_open_at(g_kbd, IN_KBD, a[2]);
                 if (seq(P(1), "/dev/input/aemu-spen")) return input_open_at(g_spen, IN_SPEN, a[2]);
@@ -1330,6 +1459,12 @@ static long trap2_base(long nr, long *a, void *uc, char **pbp) {
             if (pre(P(1), "/proc/") && pl >= 13 && seq(P(1) + pl - 13, "/attr/current")) return 0;
             // 14: ART refuses to load a dex file the app could write ("Writable dex file ... is not allowed"); every
             // file of the image is the host app's own, so what a phone keeps read-only for apps reads as such
+            // Added for AEmulator Plus (2026-11-29): the WebView zygote and the relro creator run as 1053 / 1073 (below 10000, so the
+            // test after this one lets them through for /data/) and ART of 14+ then refuses the WebView package it loads:
+            // "Attempt to load writable dex file: /data/app/.../WebViewGoogle.apk", the zygote dies, no relro file is made
+            // ("failed to create relro file") and no app gets a WebView. On a phone the package belongs to system (1000) with
+            // mode 644, so no other id can write it; here every file is the host app's own, so access(W_OK) said yes.
+            if ((a[2] & 2) && g_uid != 0 && g_uid != 1000 && g_uid < 10000 && pre(P(1), "/data/app/")) return -13;
             if ((a[2] & 2) && g_uid != 0 && (g_uid >= 10000 || !pre(P(1), "/data/")) && (pre(P(1), "/system/") || pre(P(1), "/system_ext/") || pre(P(1), "/product/")
                 || pre(P(1), "/vendor/") || pre(P(1), "/odm/") || pre(P(1), "/apex/") || pre(P(1), "/mi_ext/") || pre(P(1), "/my_") /*ColorOS*/ || pre(P(1), "/vgc/") /*vivo*/ || pre(P(1), "/data/app/"))) return -13;
             if (seq(P(1), "/sys/fs/selinux/enforce")) return 0;
@@ -1517,7 +1652,7 @@ static long trap2_base(long nr, long *a, void *uc, char **pbp) {
     }
     case NR_bind: case NR_connect:
         if (is_nl_fd((int)a[0])) return 0;
-        if (nr == NR_connect) { long hr = nh_connect(a[0], (const void *)a[1], (u64)a[2]); if (hr != NH_PASS) return hr; }   // HTTP debugger
+        if (nr == NR_connect) { long hr = g_tunflag[0] ? tun_connect(a[0], (const void *)a[1], (u64)a[2]) : nh_connect(a[0], (const void *)a[1], (u64)a[2]); if (hr != NH_PASS) return hr; }   // HTTP debugger / emulated VPN capture (tunemu.h)
         if (a[1] && *(u16 *)a[1] == 16) {           // a real netlink socket: binding to groups is not for an app
             long r = S3(nr, a[0], a[1], a[2]);
             return r < 0 && nr == NR_bind ? 0 : r;
@@ -1538,23 +1673,12 @@ static long trap2_base(long nr, long *a, void *uc, char **pbp) {
             return 0;
         }
         long r = S3(nr, a[0], a[1], a[2]);
-        if (r == 0 && a[1] && a[2] && *(u32 *)a[2] > 2) {
-            // a service's socket lives in the run directory as <name>.sock; the guest made it as /dev/socket/<name>
-            struct sockaddr_un *sa = (struct sockaddr_un *)a[1];
-            u64 l = sa->family == 1 && sa->path[0] ? slen(sa->path) : 0;
-            if (l > 5 && seq(sa->path + l - 5, ".sock")) {
-                u64 b = l - 5; while (b && sa->path[b - 1] != '/') b--;
-                char name[64]; u64 nl = l - 5 - b;
-                if (nl < sizeof name) {
-                    memcpy(name, sa->path + b, nl); name[nl] = 0;
-                    memcpy(sa->path, "/dev/socket/", 12); memcpy(sa->path + 12, name, nl + 1);
-                    *(u32 *)a[2] = (u32)(2 + 12 + nl + 1);
-                }
-            } else if (l) {
-                unxl(sa->path);
-                *(u32 *)a[2] = (u32)(2 + slen(sa->path) + 1);
-            }
-        }
+        if (r == 0 && a[1] && a[2] && *(u32 *)a[2] > 2) sockaddr_to_guest((struct sockaddr_un *)a[1], (u32 *)a[2]);
+        return r;
+    }
+    case NR_getpeername: {
+        long r = S3(nr, a[0], a[1], a[2]);
+        if (r == 0 && a[1] && a[2] && *(u32 *)a[2] > 2) sockaddr_to_guest((struct sockaddr_un *)a[1], (u32 *)a[2]);
         return r;
     }
     case NR_dup3: {
@@ -1589,6 +1713,7 @@ static long trap2_base(long nr, long *a, void *uc, char **pbp) {
         return -ENOSYS;                                                                        // relative to another directory: not supported
     }
     case NR_ioctl:
+        { long tr; if (g_tunsock[0] && tun_ioctl((int)a[0], (u32)a[1], (u64)a[2], &tr)) return tr; }   // Added for AEmulator Plus (2026-11-28): see tunemu.h
         if (((a[1] >> 8) & 0xff) == ASHMEM_MAGIC) return ashmem_ioctl((int)a[0], (u32)a[1], (u64)a[2]);
         if (((a[1] >> 8) & 0xff) == 'I' && is_ion_fd((int)a[0])) return ion_ioctl((u32)a[1], (u64)a[2]);
         if (((a[1] >> 8) & 0xff) == 'E' && is_input_fd((int)a[0])) return input_ioctl(input_kind((int)a[0]) - 1, (u32)a[1], (u64)a[2]);
@@ -1636,6 +1761,16 @@ static long trap2_base(long nr, long *a, void *uc, char **pbp) {
     case NR_mount: case NR_umount2: case NR_chroot: case NR_capset: case NR_setgroups: case NR_unshare: case 268 /* setns */: return 0;
     case NR_prctl: return 0;                    // only PR_CAPBSET_DROP gets here
     case NR_seccomp: if ((u32)a[0] <= 1) return 0; return S3(nr, a[0], a[1], a[2]);
+    // Added for AEmulator Plus (2026-11-29): system_server's PinnerService mlock()s the WebView APK (and the camera / home
+    // pin lists) and the app's RLIMIT_MEMLOCK on the phone is a few MB at most, so the call ends in ENOMEM (EPERM for
+    // mlockall). PinnerService then hands back a null PinnedFile and SystemImpl.pinWebviewIfRequired dereferences it
+    // ("error preparing webview provider from system server"): WebViewUpdateService never finishes preparing the provider
+    // and apps that touch WebView die with "No WebView installed". Pinning is only a residency hint (the pages are not
+    // evicted); taking the call as done changes nothing for the guest.
+    case 228: case 230: case 284: {
+        long r = sc(nr, a[0], a[1], a[2], 0, 0, 0);
+        return r == -12 /* ENOMEM */ || r == -1 /* EPERM */ ? 0 : r;
+    }
     case 107: {                                 // timer_create: the *_ALARM clocks need CAP_WAKE_ALARM (the Bluetooth
         long clk = a[0] == 8 ? 0 : a[0] == 9 ? 7 : a[0];   // stack of 10 stops on a refusal); the plain ones tick the same
         return S3(nr, clk, a[1], a[2]);
@@ -1802,6 +1937,7 @@ static long trap2_base(long nr, long *a, void *uc, char **pbp) {
             S5(nr, a[0], 1, a[2] == 33 ? 8 : 7, a[3], a[4]);
             return 0;
         }
+        if (a[1] == 1 && a[2] == 36) tun_note_mark(a[0], (const void *)a[3], (long)a[4]);   // emulated VPN: remember protect() (tunemu.h)
         if (r < 0 && a[1] == 1 && a[2] == 36) return 0;             // SO_MARK (netd tags every app socket): CAP_NET_ADMIN too
         return r;
     }
@@ -1845,7 +1981,7 @@ static long trap2_base(long nr, long *a, void *uc, char **pbp) {
             nl_handle_send((int)a[0], (const void *)a[1], (u64)a[2]);
             return a[2];
         }
-        { long hr = nh_sendto(a); if (hr != NH_PASS) return hr; }   // HTTP debugger: DNS
+        { long hr = g_tunflag[0] ? tun_sendto(a) : nh_sendto(a); if (hr != NH_PASS) return hr; }   // HTTP debugger: DNS / emulated VPN capture
         return send_retry(nr, a);
     }
     case NR_writev:                             // netd's socket queries (sock_diag) write their requests this way
@@ -1856,6 +1992,7 @@ static long trap2_base(long nr, long *a, void *uc, char **pbp) {
             struct msgh *m = (struct msgh *)a[1];
             return m && m->iov ? nl_handle_iov((int)a[0], m->iov, m->iovlen) : 0;
         }
+        if (g_tunflag[0]) { long hr = tun_sendmsg(a); if (hr != NH_PASS) return hr; }   // emulated VPN capture (tunemu.h)
         return send_retry(nr, a);
     }
     case NR_rt_sigaction: {
@@ -2009,11 +2146,76 @@ static void fatal_relay(int sig, void *info, void *uc) {
     if (g_is32) *(u64 *)((char *)uc + 40) &= ~SYSBIT;
 }
 
-static void on_sigsys(int sig, void *info, void *uc) {
+// ---------------------------------------------------------------------------------------------------- handler stacks
+//
+// Added for AEmulator Plus (2026-11-29): the SIGSYS handler used to run on whatever stack the interrupted thread was on.
+// That corrupts any program whose stacks are tiny and movable - Go's goroutine stacks start at 2 KB, and the kernel's
+// signal frame alone (siginfo + ucontext + FP state, ~4.5 KB) is larger than that, never mind the handler's own ~12 KB
+// (BlancVPN's libgojni.so died in runtime.stackpoolalloc with a smashed span list on its first trapped call).
+//
+// The handler is therefore installed with SA_ONSTACK: the kernel puts the frame on the thread's alternate signal stack
+// (bionic gives every thread one, Go makes its own for each of its threads). That stack is only 16 KB, though, and the
+// frame (~4.5 KB) plus the deepest handler path (on_sigsys 1.8 + trap2 3.9 + trap2_base 0.9 + binder_ioctl 0.6 +
+// bwrite_read 3.4 + bsend 1.2 = ~11.9 KB) does not fit in it. So the handler leaves it at once: on_sigsys takes a private
+// stack from the pool below, switches to it, and does the real work there (sigsys_work).
+//
+// While the handler is on the private stack the thread's alternate stack is pointed at that stack too (and put back
+// afterwards). Without that, a signal that arrives meanwhile - Go's SIGURG preemption, a guest fault - would see "not on
+// the alternate stack" and start a new frame at the TOP of the thread's own one, on top of the frame we still have to
+// return through. With it, the kernel sees the thread on its alternate stack and nests the new frame below the current sp.
+// (The kernel refuses to change the alternate stack from on top of it, so the swap is done from the private stack and
+// undone from the original one.)
+#define NR_sigaltstack 132
+#define NSTK 1024                       // threads inside a trapped call at the same time (a blocked binder read holds one)
+#define STK_SIZE (128UL << 10)          // mapped lazily, so only what a thread has touched is ever resident
+#define STK_GUARD 4096UL
+struct kstk { void *sp; int flags; int pad; u64 size; };     // stack_t
+static u64 g_stk[NSTK];                 // mapping of each stack (0 = not made yet); its first page is the guard
+static volatile int g_stkbusy[NSTK];
+static struct kstk g_stkold[NSTK];      // the thread's own alternate stack while the slot is in use
+static volatile int g_stkswapped[NSTK];
+
+extern void on_stack(int sig, void *info, void *uc, long idx, void *top, void (*fn)(int, void *, void *, long));
+
+static long stk_get(void) {
+    for (int round = 0;; round++) {
+        for (int i = 0; i < NSTK; i++) {
+            int z = 0;
+            if (g_stkbusy[i] || !__atomic_compare_exchange_n(&g_stkbusy[i], &z, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) continue;
+            if (!g_stk[i]) {
+                u64 m = (u64)S6(NR_mmap, 0, STK_SIZE, 3, 0x22 | 0x4000 /*PRIVATE|ANONYMOUS|NORESERVE*/, -1, 0);
+                if (m >= (u64)-4095) { __atomic_store_n(&g_stkbusy[i], 0, __ATOMIC_RELEASE); return -1; }
+                S3(NR_mprotect, m, STK_GUARD, 0);
+                g_stk[i] = m;
+            }
+            return i;
+        }
+        if (round > 100) return -1;     // never: all of them in use for a long time; better the old way than a hang
+        S0(NR_sched_yield);
+    }
+}
+
+static void __attribute__((noinline)) sigsys_work(int sig, void *info, void *uc) {
     struct sigctx *c = (struct sigctx *)((char *)uc + 176);
     (void)sig; (void)info;
     if (g_crash) *(u64 *)((char *)uc + 40) &= ~((1UL << 10) | (1UL << 6) | (1UL << 3) | (1UL << 5) | (1UL << 7));
     c->regs[0] = (u64)trap((long)c->regs[8], (long *)c->regs, uc);
+}
+
+// runs on the private stack
+static void __attribute__((noinline)) sigsys_priv(int sig, void *info, void *uc, long idx) {
+    struct kstk mine = { (void *)(g_stk[idx] + STK_GUARD), 0, 0, STK_SIZE - STK_GUARD };
+    g_stkswapped[idx] = S2(NR_sigaltstack, &mine, &g_stkold[idx]) == 0;
+    sigsys_work(sig, info, uc);
+}
+
+// the kernel's entry point: on the thread's alternate stack (or, for a thread that has none, on its own stack)
+static void on_sigsys(int sig, void *info, void *uc) {
+    long i = stk_get();
+    if (i < 0) { sigsys_work(sig, info, uc); return; }
+    on_stack(sig, info, uc, i, (void *)((g_stk[i] + STK_SIZE) & ~15UL), sigsys_priv);
+    if (g_stkswapped[i]) { g_stkold[i].flags &= ~1; S2(NR_sigaltstack, &g_stkold[i], 0); }
+    __atomic_store_n(&g_stkbusy[i], 0, __ATOMIC_RELEASE);
 }
 
 // ---------------------------------------------------------------------------------------------------- filter
@@ -2034,7 +2236,7 @@ static const u8 trapped[] = {
     NR_rt_sigaction, NR_reboot, NR_setregid, NR_setgid, NR_setreuid, NR_setuid, NR_setresuid, NR_getresuid,
     NR_setresgid, NR_getresgid, NR_setfsuid, NR_setfsgid, NR_getgroups, NR_setgroups, NR_getuid, NR_geteuid,
     NR_getgid, NR_getegid, NR_bind, NR_connect, NR_execve, NR_setsockopt, NR_unshare, 268 /* setns */, NR_timerfd_create,
-    NR_close, NR_getsockopt, NR_sendto, NR_sendmsg, NR_getsockname, NR_socket, NR_dup3, NR_writev, 92 /* personality */, 107 /* timer_create */, 119 /* sched_setscheduler */,
+    NR_close, NR_getsockopt, NR_sendto, NR_sendmsg, NR_getsockname, NR_getpeername, NR_socket, NR_dup3, NR_writev, 92 /* personality */, 107 /* timer_create */, 119 /* sched_setscheduler */,
 };
 
 enum { L_TRAP = 240, L_ALLOW, L_SIG, L_MMAP, L_NR, L_PRCTL, L_N };
@@ -2068,6 +2270,10 @@ static void install_filter(void) {
     f[n++] = JEQ(NR_rt_sigprocmask, L_SIG, 0);
     f[n++] = JEQ(NR_prctl, L_PRCTL, 0);
     f[n++] = JEQ(NR_seccomp, L_TRAP, 0);
+    // Added for AEmulator Plus (2026-11-29): mlock/mlock2/mlockall, see the case 228 handler
+    f[n++] = JEQ(228 /* mlock */, L_TRAP, 0);
+    f[n++] = JEQ(230 /* mlockall */, L_TRAP, 0);
+    f[n++] = JEQ(284 /* mlock2 */, L_TRAP, 0);
     f[n++] = JEQ(NR_mmap, L_MMAP, L_ALLOW);
     AT(L_PRCTL);                                                // PR_CAPBSET_DROP (24), PR_SET_SECCOMP (22), PR_SET_KEEPCAPS (8), PR_CAP_AMBIENT (47)
     f[n++] = LD(16); f[n++] = JEQ(24, L_TRAP, 0);
@@ -2176,6 +2382,9 @@ void aemu_main(u64 *sp) {
     if ((r = env_get(envp, "AEMU64_BINDER_PROTOCOL"))) g_bproto = (int)atou(r);
     if ((r = env_get(envp, "AEMU64_HWBINDER")) && slen(r) < sizeof g_hwbsock) memcpy(g_hwbsock, r, slen(r) + 1);
     if ((r = env_get(envp, "AEMU64_VNDBINDER")) && slen(r) < sizeof g_vndbsock) memcpy(g_vndbsock, r, slen(r) + 1);
+    if ((r = env_get(envp, "AEMU64_TUND")) && slen(r) < sizeof g_tunsock) memcpy(g_tunsock, r, slen(r) + 1);
+    if ((r = env_get(envp, "AEMU64_TUNFLAG")) && slen(r) < sizeof g_tunflag) memcpy(g_tunflag, r, slen(r) + 1);
+    if ((r = env_get(envp, "AEMU64_TUNEXEMPT")) && slen(r) < sizeof g_tunexempt) memcpy(g_tunexempt, r, slen(r) + 1);
     if ((r = env_get(envp, "AEMU64_ID"))) { g_uid = (int)atou(r); while (*r && *r != ',') r++; if (*r) g_gid = (int)atou(r + 1); }
     g_ruid = g_uid; g_rgid = g_gid;
     if (g_root[0]) ids_put();
@@ -2350,7 +2559,7 @@ void aemu_main(u64 *sp) {
     }
 
     // signal handler first, then the filter (once per process tree: it survives exec)
-    struct { void *h; u64 flags; void *restorer; u64 mask; } sa = { (void *)on_sigsys, 4 /*SA_SIGINFO*/ | 0x40000000 /*SA_NODEFER*/, 0, 0 };
+    struct { void *h; u64 flags; void *restorer; u64 mask; } sa = { (void *)on_sigsys, 4 /*SA_SIGINFO*/ | 0x40000000 /*SA_NODEFER*/ | 0x08000000 /*SA_ONSTACK*/, 0, 0 };
     if (S4(NR_rt_sigaction, SIGSYS, &sa, 0, 8) < 0) die("sigaction", "");
     u64 unblock = SYSBIT; S4(NR_rt_sigprocmask, 1, &unblock, 0, 8);
     {

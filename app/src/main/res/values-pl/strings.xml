@@ -576,4 +576,6 @@
     <string name="nav_hide">Ukryj pasek przycisków Androida</string>
     <string name="vs_gl_trace">Nagrywaj wywołania GL (do zgłoszeń błędów)</string>
     <string name="vs_gl_trace_sub">Trzyma w pamięci ostatnie 16 000 wywołań mostu GPU wraz z błędem GL i stanem każdego rysowania i dodaje je do eksportu logów jako gl-trace.txt. Trochę spowalnia rysowanie, więc zwykle trzymaj to wyłączone. Otwórz ekran, który rysuje się źle, a następnie wyeksportuj logi. Działa przy następnym uruchomieniu.</string>
+    <string name="vs_folder_share">Udostępnianie folderu</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

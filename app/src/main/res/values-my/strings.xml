@@ -583,4 +583,6 @@
     <string name="nav_hide">Android ခလုတ်တန်း ဖျောက်</string>
     <string name="vs_gl_trace">GL ခေါ်ဆိုမှုများ မှတ်တမ်းတင် (ချို့ယွင်းချက် အစီရင်ခံစာများအတွက်)</string>
     <string name="vs_gl_trace_sub">GPU တံတား၏ နောက်ဆုံး ခေါ်ဆိုမှု 16,000 ကို GL အမှားနှင့် ရေးဆွဲမှုတစ်ခုစီ၏ အခြေအနေနှင့်အတူ မမ်မိုရီတွင် သိမ်းထားပြီး ၎င်းတို့ကို မှတ်တမ်း ထုတ်ယူမှုထဲသို့ gl-trace.txt အဖြစ် ထည့်သည်။ ရေးဆွဲမှုကို အနည်းငယ် နှေးစေသဖြင့် ပုံမှန်အားဖြင့် ပိတ်ထားပါ။ မှားရေးဆွဲသော မျက်နှာပြင်ကို ဖွင့်ပြီး မှတ်တမ်းများ ထုတ်ယူပါ။ နောက်စတင်ချိန်တွင် သက်ရောက်မည်။</string>
+    <string name="vs_folder_share">ဖိုလ်ဒါ မျှဝေခြင်း</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

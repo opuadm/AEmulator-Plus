@@ -57,10 +57,13 @@ internal fun VmExportSection(img: GuestImage, settings: VmSettings, busy: Boolea
             }
         }
     }
-    TextButton(enabled = !busy && pending == null, modifier = Modifier.fillMaxWidth(), onClick = { confirm = true }) {
-        Text(stringResource(R.string.vm_export))
-    }
-    message?.let { Text(it) }
+    SettingAction(
+        title = stringResource(R.string.vm_export),
+        description = stringResource(R.string.vm_export_sub),
+        button = stringResource(R.string.setting_btn_export),
+        enabled = !busy && pending == null,
+        message = message,
+    ) { confirm = true }
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false },
         title = { Text(stringResource(R.string.vm_export)) },

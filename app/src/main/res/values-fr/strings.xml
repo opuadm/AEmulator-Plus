@@ -576,4 +576,6 @@
     <string name="nav_hide">Masquer la barre de boutons Android</string>
     <string name="vs_gl_trace">Journaliser les appels GL (pour les rapports de bug)</string>
     <string name="vs_gl_trace_sub">Garde en mémoire les 16 000 derniers appels du pont GPU, avec l’erreur GL et l’état de chaque dessin, et les ajoute à l’export des journaux sous gl-trace.txt. Ralentit légèrement le dessin, laissez-le donc généralement désactivé. Ouvrez l’écran mal dessiné, puis exportez les journaux. Prend effet au prochain démarrage.</string>
+    <string name="vs_folder_share">Partage de dossier</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

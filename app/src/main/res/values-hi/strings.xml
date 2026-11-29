@@ -576,4 +576,6 @@
     <string name="nav_hide">Android बटन बार छिपाएँ</string>
     <string name="vs_gl_trace">GL कॉल रिकॉर्ड करें (बग रिपोर्ट के लिए)</string>
     <string name="vs_gl_trace_sub">GPU ब्रिज के अंतिम 16,000 कॉल GL त्रुटि और हर ड्रॉइंग की स्थिति के साथ मेमोरी में रखता है और उन्हें लॉग एक्सपोर्ट में gl-trace.txt के रूप में जोड़ता है। ड्रॉइंग को थोड़ा धीमा करता है, इसलिए सामान्यतः इसे बंद रखें। जो स्क्रीन गलत बनती है उसे खोलें, फिर लॉग एक्सपोर्ट करें। अगले स्टार्ट पर लागू होता है।</string>
+    <string name="vs_folder_share">फ़ोल्डर साझा करना</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

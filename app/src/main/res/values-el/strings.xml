@@ -585,4 +585,6 @@
     <string name="nav_hide">Απόκρυψη μπάρας κουμπιών Android</string>
     <string name="vs_gl_trace">Καταγραφή κλήσεων GL (για αναφορές σφαλμάτων)</string>
     <string name="vs_gl_trace_sub">Κρατά στη μνήμη τις τελευταίες 16.000 κλήσεις της γέφυρας GPU με το σφάλμα GL και την κατάσταση κάθε σχεδίασης και τις προσθέτει στην εξαγωγή αρχείων καταγραφής ως gl-trace.txt. Επιβραδύνει ελαφρώς τη σχεδίαση, οπότε συνήθως αφήστε το ανενεργό. Ανοίξτε την οθόνη που σχεδιάζεται λάθος και μετά εξαγάγετε τα αρχεία καταγραφής. Ισχύει στην επόμενη εκκίνηση.</string>
+    <string name="vs_folder_share">Κοινή χρήση φακέλου</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

@@ -546,6 +546,8 @@ object Iwmmxt {
     private val reAbs = Regex("wabs([bhw])")
     private val reAbsDiff = Regex("wabsdiff([bhw])")
     private val reTextrc = Regex("textrc([bhw])")
+    private val reAvg4 = Regex("wavg4(r?)")
+    private val reWmia = Regex("wmia(w?)(bb|bt|tb|tt)(n?)")
 
     private fun xlate(ins: Ins, prev: Ins?): Xl {
         val b = ins.base
@@ -660,6 +662,38 @@ object Iwmmxt {
                 else -> listOf("vshr.u32 d0, $x, #31", "vsra.u64 d0, d0, #31")
             }
             return Xl(l.map { T(it) } + T("vmov.u8 ${o[0]}, d0[0]"))
+        }
+        reAvg4.matchEntire(b)?.let { m ->
+            // iWMMXt2 (GCC iwmmxt2.md, Intel patent US 7,328,230): byte i (0..6) = (n[i] + m[i] + n[i+1] + m[i+1] + 1 + R) >> 2, byte 7 = 0;
+            // the sums are 10 bits wide, so they are done in 16-bit lanes
+            val c = if (m.groupValues[1].isEmpty()) 1 else 2
+            val d = wr(wnum(o[0])); val n = wr(wnum(o[1])); val mm = wr(wnum(o[2]))
+            return Xl(listOf("vmovl.u8 q0, $n", "vmovl.u8 q1, $mm", "vadd.i16 d0, d0, d2", "vadd.i16 d1, d1, d3",   // lane sums n[i] + m[i]
+                "vext.8 d2, d0, d1, #2", "vext.8 d3, d1, d1, #2", "vadd.i16 d0, d0, d2", "vadd.i16 d1, d1, d3",      // + the next lane (lane 7 is junk)
+                "vmov.i16 d2, #$c", "vadd.i16 d0, d0, d2", "vadd.i16 d1, d1, d2", "vshr.u16 d0, d0, #2", "vshr.u16 d1, d1, #2",
+                "vqmovun.s16 d0, q0", "vshl.i64 d0, d0, #8", "vshr.u64 d0, d0, #8", "vmov $d, d0").map { T(it) })
+        }
+        reWmia.matchEntire(b)?.let { m ->
+            // wmia{bb,bt,tb,tt}: wRd += n.h[x] * m.h[y] + n.h[x+2] * m.h[y+2] (16-bit, signed); wmiaw..: wRd += n.w[x] * m.w[y] (32-bit, signed);
+            // the "n" forms subtract. 64-bit accumulate, no saturation (GCC iwmmxt2.md)
+            val wide = m.groupValues[1].isNotEmpty(); val top = m.groupValues[2]
+            val x = top[0] == 't'; val y = top[1] == 't'
+            val d = wr(wnum(o[0])); val n = wr(wnum(o[1])); val mm = wr(wnum(o[2]))
+            val op = if (m.groupValues[3].isNotEmpty()) "vsub.i64" else "vadd.i64"
+            val l = ArrayList<String>()
+            if (wide) {
+                // q0 = [n0*m0, n1*m1]; with m's words swapped (x != y) it is [n0*m1, n1*m0]: the wanted product is in lane x
+                var src = mm
+                if (x != y) { l.add("vext.8 d2, $mm, $mm, #4"); src = "d2" }
+                l.add("vmull.s32 q0, $n, $src"); l.add("$op $d, $d, ${if (x) "d1" else "d0"}")
+            } else {
+                // rotating m by y-x halfwords puts n.h[x]*m.h[y] and n.h[x+2]*m.h[y+2] into 32-bit lanes x and x+2 of the product
+                var src = mm
+                if (x != y) { l.add("vext.8 d2, $mm, $mm, #${if (y) 2 else 6}"); src = "d2" }
+                val z = if (x) "d1" else "d0"
+                l.add("vmull.s16 q0, $n, $src"); l.add("vzip.32 d0, d1"); l.add("vpaddl.s32 $z, $z"); l.add("$op $d, $d, $z")
+            }
+            return Xl(l.map { T(it) })
         }
         reTmia.matchEntire(b)?.let { m ->
             val d = wr(wnum(o[0])); val rm = o[1]; val rs = o[2]

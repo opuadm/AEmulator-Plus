@@ -56,6 +56,12 @@ data class VmTheme(
     val skinOverlay: String? = null,
     /** where the emulated LED sits on the skin picture; a skin saved without it gets the spot above its screen when read */
     val skinLed: SkinPoint? = null,
+    /**
+     * The skin's second display mode, or null (the usual case: a skin has one look). A key zone "mode" on either look switches
+     * to the other: a phone with a slide-out keyboard open or shut, a foldable folded or unfolded. It has its own picture, screen,
+     * keys, LED, cutout and overlay; everything else (bar, colours, corners, density) is shared.
+     */
+    val skinAlt: SkinMode? = null,
     val builtIn: Boolean = false,
     /** one of the device skins bundled with the app: [frameImage] is then an asset of the APK, not a file in [VmThemes.dir] */
     val fromSkinPack: Boolean = false,
@@ -84,13 +90,34 @@ data class VmTheme(
             if (skinDensity > 0) put("skinDensity", skinDensity)
             if (skinCutout != SkinCutout.NONE) put("skinCutout", skinCutout.name)
             if (skinOverlay != null) put("skinOverlay", skinOverlay)
+            if (skinAlt != null) put("skinAlt", skinAlt.toJson())
         }
+
+    /** What this theme wears in display mode [mode] (0 = the first look, 1 = the second): the theme itself, or with the second look's picture, screen, keys... */
+    fun inMode(mode: Int): VmTheme {
+        val a = skinAlt ?: return this
+        return if (mode == 1 && a.isSkin) a.applyTo(this).copy(skinAlt = null) else this
+    }
+
+    /** This theme with the first-look fields of [m] (picture, screen, size, keys, LED, cutout, overlay) in place of its own. */
+    fun withLook(m: SkinMode): VmTheme = m.applyTo(this)
+
+    /** The part of this theme that differs between the two display modes. */
+    fun look(): SkinMode = SkinMode(frameImage, skinScreen, skinWidth, skinHeight, skinKeys, skinLed, skinCutout, skinOverlay)
+
+    /** The key zones of both looks: what the skin can do whichever look is showing. */
+    fun allKeys(): List<SkinKey> = skinKeys + skinAlt?.skinKeys.orEmpty()
+
+    /** Every picture file the theme uses, both looks. */
+    fun pictures(): List<String> = listOfNotNull(frameImage, skinOverlay, skinAlt?.frameImage, skinAlt?.skinOverlay)
 
     /** This theme with its LED position set: as it is, or (skin without one) right above the screen. */
     fun withLed(): VmTheme = if (skinLed != null || skinScreen == null) this else copy(skinLed = SkinPoint.aboveScreen(skinScreen))
 
     companion object {
         const val NAME_MAX = 32
+        /** a skin may draw a whole keyboard on its picture */
+        const val MAX_KEYS = 128
         const val BRAND_MAX = 24
         /** A brand label: no control characters, at most [BRAND_MAX] long, null when empty. */
         fun cleanBrand(v: String?): String? = v?.filter { !it.isISOControl() }?.trim()?.take(BRAND_MAX)?.takeIf { it.isNotEmpty() }
@@ -111,11 +138,12 @@ data class VmTheme(
                 screenCorner = o.optInt("screenCorner").coerceIn(0, 40),
                 skinScreen = SkinRect.fromJson(o.optJSONArray("skinScreen")),
                 skinWidth = o.optInt("skinWidth").coerceIn(0, 8192), skinHeight = o.optInt("skinHeight").coerceIn(0, 8192),
-                skinKeys = o.optJSONArray("skinKeys")?.let { a -> List(a.length()) { a.optJSONObject(it)?.let(SkinKey::fromJson) }.filterNotNull().take(16) } ?: emptyList(),
+                skinKeys = o.optJSONArray("skinKeys")?.let { a -> List(a.length()) { a.optJSONObject(it)?.let(SkinKey::fromJson) }.filterNotNull().take(MAX_KEYS) } ?: emptyList(),
                 skinLed = SkinPoint.fromJson(o.optJSONArray("skinLed")),
                 skinDensity = o.optInt("skinDensity").takeIf { it in 80..1000 } ?: 0,
                 skinCutout = SkinCutout.parse(o.optString("skinCutout")),
                 skinOverlay = if (o.isNull("skinOverlay")) null else o.optString("skinOverlay").takeIf { safeFileName(it) },
+                skinAlt = o.optJSONObject("skinAlt")?.let(SkinMode::fromJson)?.takeIf { it.isSkin },
                 brand = cleanBrand(o.optString("brand")),
             ).withLed()
         }
@@ -286,8 +314,14 @@ object VmThemes {
         val picture = imageFile(ctx, t)?.let { f -> runCatching { importImage(ctx, f.readBytes()) }.getOrNull() }
         val lost = t.frameImage != null && picture == null
         val overlay = overlayFile(ctx, t)?.let { f -> runCatching { importImage(ctx, f.readBytes()) }.getOrNull() }
+        // the second display mode's pictures are copied too; without its picture it is dropped
+        val alt = t.skinAlt?.let { a ->
+            val pic = pictureFile(ctx, t, a.frameImage)?.let { f -> runCatching { importImage(ctx, f.readBytes()) }.getOrNull() }
+            val ov = pictureFile(ctx, t, a.skinOverlay)?.let { f -> runCatching { importImage(ctx, f.readBytes()) }.getOrNull() }
+            if (pic == null) null else a.copy(frameImage = pic, skinOverlay = ov)
+        }
         return t.copy(id = UUID.randomUUID().toString(), name = name, builtIn = false, fromSkinPack = false, brand = null, frameImage = picture,
-            skinOverlay = overlay,
+            skinOverlay = overlay, skinAlt = alt,
             // a skin of the pack carries its density in its table entry: keep it when it becomes a custom skin
             skinDensity = if (t.skinDensity > 0) t.skinDensity else guestDensity(t) ?: 0,
             skinScreen = if (lost) null else t.skinScreen, skinKeys = if (lost) emptyList() else t.skinKeys,
@@ -303,7 +337,7 @@ object VmThemes {
         val list = custom(ctx).filter { it.id != theme.id } + theme.copy(name = VmTheme.cleanName(theme.name).ifBlank { "Theme" })
         write(ctx, list)
         // pictures no theme uses any more
-        val used = list.flatMap { listOfNotNull(it.frameImage, it.skinOverlay) }.toSet()
+        val used = list.flatMap { it.pictures() }.toSet()
         dir(ctx).listFiles()?.filter { it.name.endsWith(".img") && it.name !in used }?.forEach { it.delete() }
         return theme
     }
@@ -312,8 +346,7 @@ object VmThemes {
         val list = custom(ctx)
         val gone = list.firstOrNull { it.id == id } ?: return
         write(ctx, list.filter { it.id != id })
-        gone.frameImage?.let { File(dir(ctx), it).delete() }
-        gone.skinOverlay?.let { File(dir(ctx), it).delete() }
+        gone.pictures().forEach { File(dir(ctx), it).delete() }
         if (runCatching { String(choice(ctx).readFully()).trim() }.getOrNull() == id) select(ctx, "sunset")
     }
 
@@ -330,6 +363,19 @@ object VmThemes {
         if (t.fromSkinPack) return skinPicture(ctx, name)
         return File(dir(ctx), name).takeIf { it.isFile }
     }
+
+    /** A picture of [t] by file name (same places as [imageFile]): its second look's too. */
+    private fun pictureFile(ctx: Context, t: VmTheme, name: String?): File? {
+        if (name == null) return null
+        if (t.fromSkinPack) return skinPicture(ctx, name)
+        return File(dir(ctx), name).takeIf { it.isFile }
+    }
+
+    /** The picture of [t]'s second display mode, or null. */
+    fun altImageFile(ctx: Context, t: VmTheme): File? = pictureFile(ctx, t, t.skinAlt?.frameImage)
+
+    /** The overlay picture of [t]'s second display mode, or null. */
+    fun altOverlayFile(ctx: Context, t: VmTheme): File? = pictureFile(ctx, t, t.skinAlt?.skinOverlay)
 
     /** The overlay picture of a skin (same places as [imageFile]). */
     fun overlayFile(ctx: Context, t: VmTheme): File? {
@@ -363,17 +409,24 @@ object VmThemes {
         val o = JSONObject().put("format", FORMAT).put("version", 1).put("theme", t.copy(builtIn = false).toJson())
         imageFile(ctx, t)?.let { o.put("image", Base64.encodeToString(it.readBytes(), Base64.NO_WRAP)) }
         overlayFile(ctx, t)?.let { o.put("overlay", Base64.encodeToString(it.readBytes(), Base64.NO_WRAP)) }
+        altImageFile(ctx, t)?.let { o.put("altImage", Base64.encodeToString(it.readBytes(), Base64.NO_WRAP)) }
+        altOverlayFile(ctx, t)?.let { o.put("altOverlay", Base64.encodeToString(it.readBytes(), Base64.NO_WRAP)) }
         return o.toString(2).toByteArray()
     }
 
     /** Reads a shared theme; it becomes a new custom theme (new id, so it never replaces one already here). */
     fun import(ctx: Context, bytes: ByteArray): VmTheme {
-        require(bytes.size <= (12 shl 20)) { "file too large" }
+        require(bytes.size <= (24 shl 20)) { "file too large" }
         val o = JSONObject(String(bytes, Charsets.UTF_8))
         require(o.optString("format") == FORMAT) { "not an AEmulator theme" }
-        var t = VmTheme.fromJson(o.getJSONObject("theme")).copy(id = UUID.randomUUID().toString(), builtIn = false, brand = null, frameImage = null, skinOverlay = null)
+        var t = VmTheme.fromJson(o.getJSONObject("theme")).copy(id = UUID.randomUUID().toString(), builtIn = false, brand = null, frameImage = null, skinOverlay = null,
+            skinAlt = VmTheme.fromJson(o.getJSONObject("theme")).skinAlt?.copy(frameImage = null, skinOverlay = null))
         if (o.has("image")) t = t.copy(frameImage = importImage(ctx, Base64.decode(o.getString("image"), Base64.DEFAULT)))
         if (o.has("overlay")) t = t.copy(skinOverlay = importImage(ctx, Base64.decode(o.getString("overlay"), Base64.DEFAULT)))
+        // the second display mode needs its picture: without it the theme has one look
+        t = t.copy(skinAlt = if (o.has("altImage")) t.skinAlt?.copy(
+            frameImage = importImage(ctx, Base64.decode(o.getString("altImage"), Base64.DEFAULT)),
+            skinOverlay = if (o.has("altOverlay")) importImage(ctx, Base64.decode(o.getString("altOverlay"), Base64.DEFAULT)) else null) else null)
         return save(ctx, t)
     }
 }

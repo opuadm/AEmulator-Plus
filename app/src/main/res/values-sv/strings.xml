@@ -585,4 +585,6 @@
     <string name="nav_hide">Dölj Androids knapprad</string>
     <string name="vs_gl_trace">Logga GL-anrop (för felrapporter)</string>
     <string name="vs_gl_trace_sub">Håller de senaste 16 000 anropen till GPU-bryggan med GL-felet och tillståndet för varje ritning i minnet och lägger dem i loggexporten som gl-trace.txt. Saktar ner ritningen något, så låt den oftast vara av. Öppna skärmen som ritas fel och exportera sedan loggarna. Gäller vid nästa start.</string>
+    <string name="vs_folder_share">Mappdelning</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

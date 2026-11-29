@@ -42,10 +42,13 @@ internal fun VmImportSection(img: GuestImage, busy: Boolean, setBusy: (Boolean) 
             }
         }
     }
-    TextButton(enabled = !busy && !picking, modifier = Modifier.fillMaxWidth(), onClick = {
-        picking = true; pickSettings.launch(arrayOf("*/*"))
-    }) { Text(stringResource(R.string.vm_import_settings)) }
-    message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    SettingAction(
+        title = stringResource(R.string.vm_import_settings),
+        description = stringResource(R.string.vm_import_settings_sub),
+        button = stringResource(R.string.setting_btn_import),
+        enabled = !busy && !picking,
+        message = message,
+    ) { picking = true; pickSettings.launch(arrayOf("*/*")) }
     warning?.let { source -> AlertDialog(
         onDismissRequest = { warning = null },
         title = { Text(stringResource(R.string.vm_import_settings_warning_title)) },
@@ -93,7 +96,6 @@ internal fun PartitionImportSection(img: GuestImage, busy: Boolean, setBusy: (Bo
                 .onFailure { message = ctx.getString(R.string.vm_import_failed, it.userMessage(ctx)) }
         }
     }
-    Text(stringResource(R.string.vm_import_partition), style = MaterialTheme.typography.titleMedium, modifier = Modifier.fillMaxWidth())
     ListItem(
         modifier = Modifier.fillMaxWidth(),
         headlineContent = { Text(stringResource(R.string.vm_import_partition_headline)) },

@@ -576,4 +576,6 @@
     <string name="nav_hide">Itago ang button bar ng Android</string>
     <string name="vs_gl_trace">I-record ang mga tawag sa GL (para sa bug report)</string>
     <string name="vs_gl_trace_sub">Itinatago sa memorya ang huling 16,000 tawag sa GPU bridge kasama ang GL error at estado ng bawat pagguhit, at idinadagdag ang mga ito sa log export bilang gl-trace.txt. Medyo pinapabagal ang pagguhit, kaya karaniwang iwanang patay. Buksan ang screen na maling naguguhit, pagkatapos i-export ang mga log. Magiging aktibo sa susunod na boot.</string>
+    <string name="vs_folder_share">Pagbabahagi ng folder</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

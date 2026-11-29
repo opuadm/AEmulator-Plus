@@ -124,7 +124,21 @@ class ErofsReader(private val src: RandomSource, private val checkCancelled: () 
     }
 
     fun copy(node: Node, out: OutputStream) {
-        node.open?.invoke()?.use { it.copyTo(out, 1 shl 16) }
+        node.open?.invoke()?.use { input ->
+            val buffer = ByteArray(1 shl 16)
+            var empty = 0
+            while (true) {
+                checkCancelled()
+                val n = input.read(buffer)
+                if (n < 0) break
+                if (n == 0) {
+                    if (++empty > 1024) throw IOException("EROFS: file stream stopped producing data")
+                    continue
+                }
+                empty = 0
+                out.write(buffer, 0, n)
+            }
+        }
     }
 
     fun fileMode(node: Node): Int = node.mode
@@ -336,8 +350,13 @@ class ErofsReader(private val src: RandomSource, private val checkCancelled: () 
                 inf.setInput(raw, from, raw.size - from)
                 var o = 0
                 while (o < out.size && !inf.finished()) {
+                    checkCancelled()
                     val n = inf.inflate(out, o, out.size - o)
-                    if (n == 0 && (inf.needsInput() || inf.needsDictionary())) break
+                    if (n == 0) {
+                        if (inf.needsInput() || inf.needsDictionary()) break
+                        if (inf.finished()) break
+                        throw IOException("EROFS: DEFLATE decoder made no progress")
+                    }
                     o += n
                 }
                 if (o < out.size) throw IOException("EROFS: DEFLATE data ends early")

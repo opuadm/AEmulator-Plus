@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Mini-tutorial of the skin editor. Other languages fall back to these until translated. -->
+<resources>
+    <string name="sk_help">Help</string>
+    <string name="sk_help_next">Next</string>
+    <string name="sk_help_done">Done</string>
+    <string name="sk_help_skip">Skip</string>
+    <string name="sk_help_page">%1$d of %2$d</string>
+    <string name="sk_help_1_t">1. Add the phone picture</string>
+    <string name="sk_help_1">Tap \"Add new PNG\" (bottom right) and pick a picture of a phone. A PNG with a see-through screen works best. The app tries to find the screen by itself.</string>
+    <string name="sk_help_2_t">2. Fit the screen</string>
+    <string name="sk_help_2">The blue area is where the guest\'s screen is shown. Drag it to move it, drag a white corner dot to resize it. \"Find screen automatically\" in the ⋮ menu tries again.</string>
+    <string name="sk_help_3_t">3. Resolution and density</string>
+    <string name="sk_help_3">Tap \"Pick resolution\" (bottom left) to set the screen size and dpi the phone in the picture had. The blue area keeps that shape while you resize it. Leave dpi empty for an automatic value.</string>
+    <string name="sk_help_4_t">4. Keys on the picture</string>
+    <string name="sk_help_4">⋮ menu › \"Add a hardware key\": pick Back, Home, a keyboard, keypad or gamepad key, or the S-Pen switch. A yellow box appears under the screen: drag it onto the button in the picture and resize it. Touching that spot in the VM presses the key, and its floating window no longer shows. Tap a box to select it, then use \"Remove selected key\" to delete it.</string>
+    <string name="sk_help_5_t">5. LED, cutout and style</string>
+    <string name="sk_help_5">Drag the red LED dot to where the phone\'s notification light is. The sliders icon (bottom right) opens colours, screen corners, the camera cutout and an overlay picture.</string>
+    <string name="sk_help_6_t">6. Second display mode (optional)</string>
+    <string name="sk_help_6">⋮ menu › \"Add a second display mode\" gives the skin another look, for example a slide-out keyboard open or a foldable unfolded. Switch between Mode 1 and Mode 2 with the chips to edit each one, and add a \"Switch display mode\" key to each so the VM can toggle them. Tap Save when you are done. This help is always behind the ? at the top.</string>
+</resources>

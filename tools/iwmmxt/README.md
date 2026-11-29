@@ -31,4 +31,5 @@ Verification (needs qemu-user and binutils-arm-linux-gnueabi; IWT_JAR=iwt.jar):
   product); verify/model.py checks those against the architectural definition instead.
 - verify/enccheck.py compares the built-in assembler with GNU as for every line shape.
 
-Not translated (no reference to check the semantics against): wavg4/wavg4r, the iWMMXt2 wmia*, wmiaw*, wqmia*, wqmul*.
+iWMMXt2 wavg4/wavg4r, wmia{bb,bt,tb,tt}[n] and wmiaw{bb,bt,tb,tt}[n] are translated (semantics from GCC's iwmmxt2.md and Intel patent US 7,328,230; checked against an independent model on qemu by verify/model_iw2.py).
+Not translated (no authoritative definition of the rounding/saturation): wqmulm, wqmulmr, wqmulwm, wqmulwmr and wqmia*. They are decoded, so the log names them, and a library that uses one is left untouched.

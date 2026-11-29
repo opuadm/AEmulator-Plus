@@ -155,6 +155,20 @@ object GrallocProbe {
      */
     fun libuiTakesFbCount(libui: ByteArray): Boolean = indexOf(libui, "mNumBuffers = ".toByteArray(Charsets.ISO_8859_1)) >= 0
 
+    /** Froyo (8) through Honeycomb (11..13): the releases whose libui is the 2.2 / 2.3 / 3.x generation (see [fbCountWanted]). */
+    val FB_COUNT_API = 8..13
+
+    /**
+     * Added for AEmulator Plus (2026-11-28): Samsung TouchWiz Gingerbread (GT-S5830, 2.3.3) shows the same black screen as HTC's, but its libui
+     * has no "mNumBuffers = " string to find: FramebufferNativeWindow's constructor still does `mNumBuffers = fbDev->reserved[0]`
+     * (framebuffer_device_t +0x68, `ldr r3,[r1,#0x68]` at 0x1b004 in that libui) and creates that many buffers. The vendor gralloc
+     * (gralloc.msm7k.so, parked) stores its numBuffers there in fb_device_open; the generic gralloc.default.so does not, so the window has 0 buffers.
+     * AOSP's libui of these releases has a constant and never reads the field (reserved[0] is unused), and libaemushim only writes the count when
+     * the gralloc left it 0, so asking for it on every ARM guest of Froyo..Honeycomb is harmless where it is not needed.
+     */
+    fun fbCountWanted(libui: ByteArray?, api: Int): Boolean =
+        (libui != null && libuiTakesFbCount(libui)) || api in FB_COUNT_API
+
     /** The FIFO length the host asks libaemushim to put in fb0's numFramebuffers (a double-buffered window; see libaemushim's hw_get_module). */
     const val FB_BUFFERS = 2
 

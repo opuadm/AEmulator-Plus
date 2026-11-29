@@ -576,4 +576,6 @@
     <string name="nav_hide">Nascondi la barra dei tasti di Android</string>
     <string name="vs_gl_trace">Registra le chiamate GL (per le segnalazioni di bug)</string>
     <string name="vs_gl_trace_sub">Tiene in memoria le ultime 16 000 chiamate al ponte GPU con l’errore GL e lo stato di ogni disegno e le aggiunge all’esportazione dei log come gl-trace.txt. Rallenta un po’ il disegno, quindi di solito lascialo disattivato. Apri la schermata disegnata male, poi esporta i log. Ha effetto al prossimo avvio.</string>
+    <string name="vs_folder_share">Condivisione cartella</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

@@ -584,4 +584,6 @@
     <string name="nav_hide">Скрий ја лентата со копчиња на Android</string>
     <string name="vs_gl_trace">Снимај GL повици (за извештаи за грешки)</string>
     <string name="vs_gl_trace_sub">Држи во меморија последните 16 000 повици на GPU-мостот, со GL грешката и состојбата на секое цртање, и ги додава во извозот на дневникот како gl-trace.txt. Малку го забавува цртањето, па обично нека биде исклучено. Отворете го екранот што се црта погрешно, потоа извезете ги дневниците. Се применува при следното стартување.</string>
+    <string name="vs_folder_share">Споделување папка</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

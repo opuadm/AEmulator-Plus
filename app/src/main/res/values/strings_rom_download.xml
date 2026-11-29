@@ -11,4 +11,13 @@
     <string name="rom_dl_cannot_start">The download could not be started in the background.</string>
     <string name="rom_dl_hide">Hide</string>
     <string name="rom_dl_busy">A download is already in progress.</string>
+    <string name="catalog_search">Search ROMs</string>
+    <string name="catalog_search_hint">Name, version, author, description</string>
+    <string name="catalog_search_close">Close search</string>
+    <string name="catalog_search_clear">Clear search</string>
+    <string name="catalog_search_empty">No ROMs match your search.</string>
+    <plurals name="catalog_search_results">
+        <item quantity="one">%d result</item>
+        <item quantity="other">%d results</item>
+    </plurals>
 </resources>

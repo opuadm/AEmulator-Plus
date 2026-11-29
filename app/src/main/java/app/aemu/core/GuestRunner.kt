@@ -40,7 +40,7 @@ class GuestRunner(
     private val jamVm: Boolean by lazy { LegacyFirmware.usesJamVm(paths.root) }
     // Added for AEmulator Plus (2026-11-26): HTC's Gingerbread libui reads its buffer count from the gralloc's fb0 device (see GrallocProbe.libuiTakesFbCount)
     private val fbCountFromGralloc: Boolean by lazy {
-        arch == GuestArch.ARM && runCatching { GrallocProbe.libuiTakesFbCount(File(paths.root, "system/lib/libui.so").readBytes()) }.getOrDefault(false)
+        arch == GuestArch.ARM && GrallocProbe.fbCountWanted(runCatching { File(paths.root, "system/lib/libui.so").readBytes() }.getOrNull(), img.api)
     }
 
     val engine: Engine get() = img.engine
@@ -156,6 +156,8 @@ class GuestRunner(
         e["AEMU64_FB"] = "${img.settings.width}x${img.settings.height}"
         if (net.netDbg > 0) e["AEMU64_NETDBG"] = net.netDbg.toString()
         if (net.netDns > 0) e["AEMU64_NETDNS"] = net.netDns.toString()
+        // Added for AEmulator Plus (2026-11-28): the emulated VPN (tund, tunemu.h); only with the hub up and the HTTP debugger off
+        paths.tunEnv(net.netDbg > 0 || net.netDns > 0)?.let { e.putAll(it) }
         // Modified for AEmulator Plus (2026-10-28): uname -r. The native engine never set QEMU_UNAME (only env() did), so the
         // guest saw the phone's own kernel even with the firmware's version imported from boot.img. A 32-bit-only Android 14
         // firmware's netd refuses a 32-bit userspace on Linux >= 6.2 ("libnetd_updatable_init: Failed: 32 bit userspace with

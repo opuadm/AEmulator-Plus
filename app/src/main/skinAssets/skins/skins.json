@@ -21,6 +21,7 @@
   ],
   "skinWidth": 720,
   "skinHeight": 1280,
+  "skinDensity": 320,
   "skinKeys": [],
   "brand": "Google"
  },
@@ -46,6 +47,7 @@
   ],
   "skinWidth": 480,
   "skinHeight": 800,
+  "skinDensity": 240,
   "skinKeys": [
    {
     "key": "home",
@@ -99,6 +101,7 @@
   ],
   "skinWidth": 480,
   "skinHeight": 800,
+  "skinDensity": 240,
   "skinKeys": [
    {
     "key": "home",
@@ -156,6 +159,7 @@
   ],
   "skinWidth": 720,
   "skinHeight": 1280,
+  "skinDensity": 320,
   "skinKeys": [
    {
     "key": "home",
@@ -236,6 +240,7 @@
   ],
   "skinWidth": 720,
   "skinHeight": 1280,
+  "skinDensity": 320,
   "skinKeys": [
    {
     "key": "home",
@@ -293,6 +298,7 @@
   ],
   "skinWidth": 480,
   "skinHeight": 800,
+  "skinDensity": 240,
   "skinKeys": [
    {
     "key": "home",
@@ -350,6 +356,7 @@
   ],
   "skinWidth": 480,
   "skinHeight": 800,
+  "skinDensity": 240,
   "skinKeys": [
    {
     "key": "home",
@@ -413,6 +420,7 @@
   ],
   "skinWidth": 1080,
   "skinHeight": 1920,
+  "skinDensity": 480,
   "skinKeys": [
    {
     "key": "home",
@@ -461,6 +469,7 @@
   ],
   "skinWidth": 1080,
   "skinHeight": 1920,
+  "skinDensity": 480,
   "skinKeys": [],
   "skinLed": [
    0.8500490784645081,
@@ -489,6 +498,7 @@
   ],
   "skinWidth": 480,
   "skinHeight": 800,
+  "skinDensity": 240,
   "skinKeys": [
    {
     "key": "back",
@@ -560,6 +570,7 @@
   ],
   "skinWidth": 720,
   "skinHeight": 1280,
+  "skinDensity": 320,
   "skinKeys": [
    {
     "key": "home",
@@ -614,6 +625,7 @@
   ],
   "skinWidth": 540,
   "skinHeight": 960,
+  "skinDensity": 240,
   "skinKeys": [
    {
     "key": "home",
@@ -670,6 +682,7 @@
   ],
   "skinWidth": 480,
   "skinHeight": 854,
+  "skinDensity": 240,
   "skinKeys": [
    {
     "key": "home",

@@ -32,7 +32,7 @@ class RilStub(
     private val log: (String) -> Unit,
     private val imei: String = VmSettings.DEFAULT_IMEI,
     private val api: Int = 19,
-    private val baseband: String = VmSettings.DEFAULT_BASEBAND,
+    private val baseband: String = VmSettings.defaultBaseband(api),
     networkType: Int = NetworkType.DEFAULT,
     private val sim: SimCard = SimCard(),
     /** CDMA modem instead of GSM */

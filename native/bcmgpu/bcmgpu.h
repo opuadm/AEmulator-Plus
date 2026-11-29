@@ -36,7 +36,7 @@
 #define BG_IOC_V3D_SUBMIT 0x401c5687u
 #define BG_IOC_V3D_WAIT 0xc00c5688u
 #define BG_IOC_CACHE 0x6301u
-#define BG_POST_MAGIC 0x31544f50u   /* "POT1": the post record in the last 16 bytes of fb0 {magic, render target offset, job count, 1 while a job runs} */
+#define BG_POST_MAGIC 0x31544f50u   /* "POT1": the post record in the last 16 bytes of fb0 {magic, render target offset, job count, number of jobs running} */
 
 #define BG_KIND_V3D 1
 #define BG_KIND_CACHE 2
@@ -253,7 +253,7 @@ static void bg_fb_busy(void) {
     volatile uint32_t *r = bg_fb_rec();
     if (!r) return;
     r[0] = BG_POST_MAGIC;
-    r[3] = 1;
+    __sync_fetch_and_add(&r[3], 1);      /* a count, not a flag: jobs of several processes can overlap, and the page is only settled at 0 */
     __sync_synchronize();
 }
 static void bg_fb_post(uint32_t tgt) {
@@ -262,7 +262,7 @@ static void bg_fb_post(uint32_t tgt) {
     r[1] = tgt;
     r[0] = BG_POST_MAGIC;
     __sync_fetch_and_add(&r[2], 1);
-    r[3] = 0;
+    if (r[3]) __sync_fetch_and_sub(&r[3], 1);
     __sync_synchronize();
 }
 

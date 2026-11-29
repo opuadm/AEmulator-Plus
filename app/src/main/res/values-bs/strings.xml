@@ -586,4 +586,6 @@
     <string name="nav_hide">Sakrij traku dugmadi Androida</string>
     <string name="vs_gl_trace">Snimaj GL pozive (za prijave grešaka)</string>
     <string name="vs_gl_trace_sub">Drži u memoriji zadnjih 16 000 poziva GPU-mosta, s GL greškom i stanjem svakog crtanja, i dodaje ih u izvoz dnevnika kao gl-trace.txt. Malo usporava crtanje pa neka obično bude isključeno. Otvorite ekran koji se pogrešno crta, zatim izvezite dnevnike. Primjenjuje se pri sljedećem pokretanju.</string>
+    <string name="vs_folder_share">Dijeljenje foldera</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

@@ -587,4 +587,6 @@
     <string name="nav_hide">Android düwmeler zolagyny gizle</string>
     <string name="vs_gl_trace">GL çagyryşlaryny ýazga al (ýalňyşlyk hasabatlary üçin)</string>
     <string name="vs_gl_trace_sub">Ýatda GPU-köprüsiniň soňky 16 000 çagyryşyny GL ýalňyşlygy we her çyzgyjylyşyň ýagdaýy bilen saklaýar we olary žurnal eksportyna gl-trace.txt hökmünde goşýar. Çyzmaklygy azajyk haýyşladýar, şonuň üçin adatça öçürik goýuň. Ýalňyş çyzylýan ekrany açyň, soň žurnallary eksport ediň. Indiki işe goýberilişde güýje girýär.</string>
+    <string name="vs_folder_share">Bukjany paýlaşmak</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

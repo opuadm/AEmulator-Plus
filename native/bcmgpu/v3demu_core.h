@@ -58,6 +58,9 @@
 #ifndef V3D_FAST_VARY
 #define V3D_FAST_VARY 1
 #endif
+#ifndef V3D_FAST_TMU
+#define V3D_FAST_TMU 1         /* integer stepping of texture coordinates along an affine span (see v3d_tmu_2d_lin) */
+#endif
 #ifndef V3D_LAZY_LOAD
 #define V3D_LAZY_LOAD 1        /* a tile that is loaded and stored back untouched is never read */
 #endif
@@ -205,6 +208,7 @@ struct v3d_prog {
     uint8_t state;        /* 0 = not decoded yet, 1 = ready, 2 = cannot run (a branch, runs off the code, no end ...), 3 = does not fit the arena: decode on every use */
     uint8_t nvary;        /* varying rows the program reads */
     uint8_t flags;        /* PF_* */
+    uint8_t vskip;        /* vary rows nothing reads but the linear TMU lookups: span setup does not generate them (see v3d_vgen) */
     uint16_t nuop;
     const struct v3d_uop *uops;
 };
@@ -259,7 +263,10 @@ struct v3d_prim {
 
 /* ------------------------------------------------------------------------------------------ QPU state */
 
+struct v3d_vlin { float b0, dk; int ok; };      /* vary row k of this span is b0 + l*dk (accumulated in float), ok = 0 when it is not known to be linear */
 struct v3d_qpu {
+    struct v3d_vlin vlin[8];
+    uint8_t vgen[8];                             /* 1 = vary row k of this span holds its values */
     uint32_t ra[32][V3D_LANES], rb[32][V3D_LANES], acc[6][V3D_LANES], r4[V3D_LANES];
     uint32_t px[V3D_LANES], py[V3D_LANES];       /* absolute pixel coordinate */
     uint32_t vary[8][V3D_LANES];                 /* float bits; perspective-correct, already divided by W */
@@ -360,53 +367,227 @@ static inline uint32_t v3d_tex_fetch_in(const struct v3d_tex *t, int x, int y) {
 
 static inline int v3d_ifloor(float f) { int i = (int)f; return (f < (float)i) ? i - 1 : i; }
 
-static void v3d_tmu_2d_run(const struct v3d_tex *t, const uint32_t *s, const uint32_t *tt, uint32_t *out, int n) {
+/* Texel loaders for the specialised loops: no per-texel format switch, no per-texel mapping check. */
+#define V3D_LD_RGBA(p) v3d_ldw(p)
+#define V3D_LD_RGBX(p) (v3d_ldw(p) | 0xff000000u)
+#define V3D_LD_565(p) v3d_lut565[v3d_ld16(p)]
+#define V3D_LD_GEN(p) v3d_texel(type, (p))
+
+/* nearest: one loop per format. 'full' = the whole texture is mapped, so an in-range coordinate needs no further check. */
+#define V3D_NEAREST_LOOP(LD, BPP)                                                                                           \
+    for (l = 0; l < n; l++) {                                                                                               \
+        float u = v3d_u2f(s[l]) * fw, v = v3d_u2f(tt[l]) * fh;                                                              \
+        int x = (u >= 0.0f && u < 2147483520.0f) ? (int)u : v3d_ifloor(u);                                                  \
+        int y = (v >= 0.0f && v < 2147483520.0f) ? (int)v : v3d_ifloor(v);                                                  \
+        if ((unsigned)x < (unsigned)w && (unsigned)y < (unsigned)h) {                                                       \
+            uint32_t off = ((uint32_t)y * (uint32_t)w + (uint32_t)x) * (BPP);                                               \
+            out[l] = (full || t->av >= off + (BPP)) ? LD(t->p + off) : 0;                                                   \
+        } else out[l] = v3d_tex_fetch(t, x, y);                                                                             \
+    }
+
+/* x-lerp of two texels, both colour pairs at once: every 16-bit lane stays <= 255*256, so lanes never carry into each other */
+static inline void v3d_lerp_x(uint32_t c0, uint32_t c1, uint32_t fx, uint32_t *rb, uint32_t *ga) {
+    *rb = (c0 & 0x00ff00ffu) * (256 - fx) + (c1 & 0x00ff00ffu) * fx;
+    *ga = ((c0 >> 8) & 0x00ff00ffu) * (256 - fx) + ((c1 >> 8) & 0x00ff00ffu) * fx;
+}
+/* y-lerp + rounding, identical to the former per-channel formula: (top*(256-fy) + bot*fy + 32768) >> 16 */
+static inline uint32_t v3d_lerp_y(uint32_t trb, uint32_t tga, uint32_t brb, uint32_t bga, uint32_t fy) {
+    uint32_t gy = 256 - fy;
+    uint32_t r0 = ((((trb & 0xffffu) * gy + (brb & 0xffffu) * fy) + 32768) >> 16) & 255;
+    uint32_t r2 = ((((trb >> 16) * gy + (brb >> 16) * fy) + 32768) >> 16) & 255;
+    uint32_t r1 = ((((tga & 0xffffu) * gy + (bga & 0xffffu) * fy) + 32768) >> 16) & 255;
+    uint32_t r3 = ((((tga >> 16) * gy + (bga >> 16) * fy) + 32768) >> 16) & 255;
+    return r0 | (r1 << 8) | (r2 << 16) | (r3 << 24);
+}
+
+#define V3D_LINEAR_LOOP(LD, BPP)                                                                                            \
+    for (l = 0; l < n; l++) {                                                                                               \
+        float u = v3d_u2f(s[l]) * fw, v = v3d_u2f(tt[l]) * fh;                                                              \
+        int x0, y0; uint32_t fx, fy;                                                                                        \
+        u -= 0.5f; v -= 0.5f;                                                                                               \
+        if (u >= 0.0f && u < 8388607.0f && v >= 0.0f && v < 8388607.0f) {                                                   \
+            int iu = (int)(u * 256.0f), iv = (int)(v * 256.0f);                                                             \
+            x0 = iu >> 8; fx = (uint32_t)(iu & 255); y0 = iv >> 8; fy = (uint32_t)(iv & 255);                              \
+        } else {                                                                                                            \
+            x0 = v3d_ifloor(u); y0 = v3d_ifloor(v);                                                                         \
+            fx = (uint32_t)((u - (float)x0) * 256.0f); fy = (uint32_t)((v - (float)y0) * 256.0f);                           \
+            if (fx > 255) fx = 255;                                                                                         \
+            if (fy > 255) fy = 255;                                                                                         \
+        }                                                                                                                   \
+        if ((unsigned)x0 < (unsigned)(w - 1) && (unsigned)y0 < (unsigned)(h - 1) && full) {                                 \
+            const uint8_t *q0 = t->p + ((uint32_t)y0 * (uint32_t)w + (uint32_t)x0) * (BPP);                                \
+            const uint8_t *q1 = q0 + (uint32_t)w * (BPP);                                                                   \
+            uint32_t c00 = LD(q0);                                                                                          \
+            if (fx == 0 && fy == 0) { out[l] = c00; continue; }                                                             \
+            uint32_t c10 = LD(q0 + (BPP)), c01 = LD(q1), c11 = LD(q1 + (BPP));                                              \
+            uint32_t trb, tga, brb, bga;                                                                                    \
+            v3d_lerp_x(c00, c10, fx, &trb, &tga); v3d_lerp_x(c01, c11, fx, &brb, &bga);                                     \
+            out[l] = v3d_lerp_y(trb, tga, brb, bga, fy);                                                                    \
+            continue;                                                                                                       \
+        }                                                                                                                   \
+        {   /* border, wrap modes, partly mapped texture: the general path */                                                \
+            if (fx == 0 && fy == 0) { out[l] = v3d_tex_fetch(t, x0, y0); continue; }                                        \
+            uint32_t c00 = v3d_tex_fetch(t, x0, y0), c10 = v3d_tex_fetch(t, x0 + 1, y0);                                    \
+            uint32_t c01 = v3d_tex_fetch(t, x0, y0 + 1), c11 = v3d_tex_fetch(t, x0 + 1, y0 + 1);                            \
+            uint32_t trb, tga, brb, bga;                                                                                    \
+            v3d_lerp_x(c00, c10, fx, &trb, &tga); v3d_lerp_x(c01, c11, fx, &brb, &bga);                                     \
+            out[l] = v3d_lerp_y(trb, tga, brb, bga, fy);                                                                    \
+        }                                                                                                                   \
+    }
+
+/* ---- affine spans: texture coordinates stepped in 12.20 fixed point -----------------------------------------------------
+ * The coordinate rows of an affine span are b0 + l*dk (float, accumulated). Instead of two float multiplies, compares and
+ * conversions per pixel (the dominant cost where float maths is emulated), the texel position is computed once per span
+ * and stepped with integer adds.
+ * Nearest: the result is bit-identical to the per-pixel float formula. The fixed-point position is within 1e-2 texel of the
+ * float one (accumulation and rounding of the float rows, for |u| < 2040); a pixel whose position lies closer than 1/64
+ * texel to a texel edge is not decided here but computed with the original float formula.
+ * Bilinear: the fractions are taken from the fixed-point position; they can differ from the float ones by a few 1/256
+ * (<= 1 colour level), which is within the float formula's own error. Build with -DV3D_FAST_TMU=0 for the old behaviour. */
+/* makes a vary row that span setup left out: the same accumulation, so the values are exactly those it would have written */
+static void v3d_vgen(struct v3d_qpu *q, int k1, int n) {
+    if (!k1 || q->vgen[k1 - 1]) return;
+    uint32_t *row = q->vary[k1 - 1]; float b = q->vlin[k1 - 1].b0, dk = q->vlin[k1 - 1].dk;
+    for (int l = 0; l < n; l++) { row[l] = v3d_f2u(b); b += dk; }
+    q->vgen[k1 - 1] = 1;
+}
+struct v3d_lpos { int32_t u0, du, v0, dv; };
+static inline int32_t v3d_fx20(float f) { f *= 1048576.0f; return (int32_t)(f >= 0.0f ? f + 0.5f : f - 0.5f); }
+static int v3d_lin_prep(const struct v3d_vlin *ls, const struct v3d_vlin *lt, float fw, float fh, int n, struct v3d_lpos *lp) {
+    float u0 = ls->b0 * fw, v0 = lt->b0 * fh, du = ls->dk * fw, dv = lt->dk * fh;
+    float ue = u0 + du * (float)(n - 1), ve = v0 + dv * (float)(n - 1);
+    const float lim = 2040.0f;                       /* 12.20 fixed point must not overflow */
+    if (!(u0 > -lim && u0 < lim && ue > -lim && ue < lim && v0 > -lim && v0 < lim && ve > -lim && ve < lim)) return 0;
+    lp->u0 = v3d_fx20(u0); lp->du = v3d_fx20(du);
+    lp->v0 = v3d_fx20(v0); lp->dv = v3d_fx20(dv);
+    return 1;
+}
+
+/* true when the span advances exactly one texel per pixel in x and none in y, and every pixel's fraction stays clear of the edge band */
+static inline int v3d_lin_unit(const struct v3d_lpos *lp, int n) {
+    int32_t eu = lp->du - 1048576, ev = lp->dv;
+    int32_t au = eu < 0 ? -eu : eu, av = ev < 0 ? -ev : ev;
+    if (au > 8192 / 32 || av > 8192 / 32) return 0;                    /* drift over a span <= 2^-7 texel */
+    uint32_t fu = (uint32_t)lp->u0 & 0xfffffu, fv = (uint32_t)lp->v0 & 0xfffffu;
+    (void)n;
+    return fu >= 16384u + 8192u && fu < 1048576u - 16384u - 8192u && fv >= 16384u + 8192u && fv < 1048576u - 16384u - 8192u;
+}
+#define V3D_LIN_SNAP 256              /* 2^-12 texel: an aligned (1:1) span stays exactly aligned instead of blending with 255/256 of the neighbour */
+#define V3D_EDGE_LO 16384u             /* 1/64 texel */
+#define V3D_EDGE_SPAN 1015808u         /* 2^20 - 2 * 16384 */
+
+/* nearest, unscaled span (step exactly one texel in x, none in y, up to a drift smaller than the edge band): one row, no per-pixel tests */
+#define V3D_NEAREST_UNIT(LD, BPP)                                                                                           \
+    {   int x = lp.u0 >> 20, y = lp.v0 >> 20;                                                                               \
+        if ((unsigned)y < (unsigned)h && x >= 0 && x + n <= w && full) {                                                    \
+            const uint8_t *sp = t->p + ((uint32_t)y * (uint32_t)w + (uint32_t)x) * (BPP);                                   \
+            for (l = 0; l < n; l++) out[l] = LD(sp + l * (BPP));                                                            \
+            return;                                                                                                         \
+        }                                                                                                                   \
+    }
+
+#define V3D_NEAREST_LIN_LOOP(LD, BPP)                                                                                       \
+    {   int32_t U = lp.u0, V = lp.v0;                                                                                       \
+        for (l = 0; l < n; l++, U += lp.du, V += lp.dv) {                                                                   \
+            if ((((uint32_t)U & 0xfffffu) - V3D_EDGE_LO) < V3D_EDGE_SPAN && (((uint32_t)V & 0xfffffu) - V3D_EDGE_LO) < V3D_EDGE_SPAN) { \
+                int x = U >> 20, y = V >> 20;                                                                               \
+                if ((unsigned)x < (unsigned)w && (unsigned)y < (unsigned)h) {                                               \
+                    uint32_t off = ((uint32_t)y * (uint32_t)w + (uint32_t)x) * (BPP);                                       \
+                    out[l] = (full || t->av >= off + (BPP)) ? LD(t->p + off) : 0;                                           \
+                } else out[l] = v3d_tex_fetch(t, x, y);                                                                     \
+                continue;                                                                                                   \
+            }                                                                                                               \
+            {   /* too close to a texel edge for the fixed-point position: the original float formula */                       \
+                v3d_vgen(q, ks1, n); v3d_vgen(q, kt1, n);                                                                   \
+                float u = v3d_u2f(s[l]) * fw, v = v3d_u2f(tt[l]) * fh;                                                      \
+                int x = (u >= 0.0f && u < 2147483520.0f) ? (int)u : v3d_ifloor(u);                                          \
+                int y = (v >= 0.0f && v < 2147483520.0f) ? (int)v : v3d_ifloor(v);                                          \
+                out[l] = ((unsigned)x < (unsigned)w && (unsigned)y < (unsigned)h) ? v3d_tex_fetch_in(t, x, y) : v3d_tex_fetch(t, x, y); \
+            }                                                                                                               \
+        }                                                                                                                   \
+    }
+
+#define V3D_LINEAR_LIN_LOOP(LD, BPP)                                                                                        \
+    {   int32_t U = lp.u0 - 524288 + V3D_LIN_SNAP, V = lp.v0 - 524288 + V3D_LIN_SNAP;                                                                       \
+        for (l = 0; l < n; l++, U += lp.du, V += lp.dv) {                                                                   \
+            int x0 = U >> 20, y0 = V >> 20;                                                                                 \
+            uint32_t fx = ((uint32_t)U >> 12) & 255u, fy = ((uint32_t)V >> 12) & 255u;                                        \
+            if ((unsigned)x0 < (unsigned)(w - 1) && (unsigned)y0 < (unsigned)(h - 1) && full) {                             \
+                const uint8_t *q0 = t->p + ((uint32_t)y0 * (uint32_t)w + (uint32_t)x0) * (BPP);                            \
+                uint32_t c00 = LD(q0);                                                                                      \
+                if (fx == 0 && fy == 0) { out[l] = c00; continue; }                                                         \
+                const uint8_t *q1 = q0 + (uint32_t)w * (BPP);                                                               \
+                uint32_t c10 = LD(q0 + (BPP)), c01 = LD(q1), c11 = LD(q1 + (BPP));                                          \
+                uint32_t trb, tga, brb, bga;                                                                                \
+                v3d_lerp_x(c00, c10, fx, &trb, &tga); v3d_lerp_x(c01, c11, fx, &brb, &bga);                                 \
+                out[l] = v3d_lerp_y(trb, tga, brb, bga, fy);                                                                \
+                continue;                                                                                                   \
+            }                                                                                                               \
+            if (fx == 0 && fy == 0) { out[l] = v3d_tex_fetch(t, x0, y0); continue; }                                        \
+            {   uint32_t c00 = v3d_tex_fetch(t, x0, y0), c10 = v3d_tex_fetch(t, x0 + 1, y0);                                \
+                uint32_t c01 = v3d_tex_fetch(t, x0, y0 + 1), c11 = v3d_tex_fetch(t, x0 + 1, y0 + 1);                        \
+                uint32_t trb, tga, brb, bga;                                                                                \
+                v3d_lerp_x(c00, c10, fx, &trb, &tga); v3d_lerp_x(c01, c11, fx, &brb, &bga);                                 \
+                out[l] = v3d_lerp_y(trb, tga, brb, bga, fy);                                                                \
+            }                                                                                                               \
+        }                                                                                                                   \
+    }
+
+/* s / tt: the coordinate rows; ls / lt: their linear description, or NULL */
+static void v3d_tmu_2d_run(struct v3d_qpu *q, const struct v3d_tex *t, const uint32_t *s, const uint32_t *tt, uint32_t *out, int n,
+                           int ks1, int kt1) {
+    const struct v3d_vlin *ls = ks1 ? &q->vlin[ks1 - 1] : 0, *lt = kt1 ? &q->vlin[kt1 - 1] : 0;
     int l;
     if (!t->p) { for (l = 0; l < n; l++) out[l] = 0; return; }
     const float fw = (float)t->w, fh = (float)t->h;
-    const int w = t->w, h = t->h;
-    if (!t->lin) {
-        for (l = 0; l < n; l++) {
-            float u = v3d_u2f(s[l]) * fw, v = v3d_u2f(tt[l]) * fh;
-            int x = (u >= 0.0f && u < 2147483520.0f) ? (int)u : v3d_ifloor(u);
-            int y = (v >= 0.0f && v < 2147483520.0f) ? (int)v : v3d_ifloor(v);
-            out[l] = ((unsigned)x < (unsigned)w && (unsigned)y < (unsigned)h) ? v3d_tex_fetch_in(t, x, y) : v3d_tex_fetch(t, x, y);
+    const int w = t->w, h = t->h, type = t->type;
+    const int full = (uint64_t)(uint32_t)w * (uint32_t)h * (uint32_t)t->bpp <= (uint64_t)t->av;
+#if V3D_FAST_TMU
+    struct v3d_lpos lp;
+    if (ls && lt && ls->ok && lt->ok && v3d_lin_prep(ls, lt, fw, fh, n, &lp)) {
+        if (!t->lin) {
+            if (v3d_lin_unit(&lp, n)) {
+                switch (type) {
+                case 0: V3D_NEAREST_UNIT(V3D_LD_RGBA, 4) break;
+                case 1: V3D_NEAREST_UNIT(V3D_LD_RGBX, 4) break;
+                case 4: V3D_NEAREST_UNIT(V3D_LD_565, 2) break;
+                default: V3D_NEAREST_UNIT(V3D_LD_GEN, t->bpp) break;
+                }
+            }
+            switch (type) {
+            case 0: V3D_NEAREST_LIN_LOOP(V3D_LD_RGBA, 4) break;
+            case 1: V3D_NEAREST_LIN_LOOP(V3D_LD_RGBX, 4) break;
+            case 4: V3D_NEAREST_LIN_LOOP(V3D_LD_565, 2) break;
+            default: V3D_NEAREST_LIN_LOOP(V3D_LD_GEN, t->bpp) break;
+            }
+        } else {
+            switch (type) {
+            case 0: V3D_LINEAR_LIN_LOOP(V3D_LD_RGBA, 4) break;
+            case 1: V3D_LINEAR_LIN_LOOP(V3D_LD_RGBX, 4) break;
+            case 4: V3D_LINEAR_LIN_LOOP(V3D_LD_565, 2) break;
+            default: V3D_LINEAR_LIN_LOOP(V3D_LD_GEN, t->bpp) break;
+            }
         }
         return;
     }
-    for (l = 0; l < n; l++) {
-        float u = v3d_u2f(s[l]) * fw, v = v3d_u2f(tt[l]) * fh;
-        int x0, y0; uint32_t fx, fy;
-        u -= 0.5f; v -= 0.5f;
-        if (u >= 0.0f && u < 8388607.0f && v >= 0.0f && v < 8388607.0f) {
-            /* floor(u*256) == 256*floor(u) + floor(256*(u-floor(u))): u*256 is exact, so this is the old result bit for bit */
-            int iu = (int)(u * 256.0f), iv = (int)(v * 256.0f);
-            x0 = iu >> 8; fx = (uint32_t)(iu & 255); y0 = iv >> 8; fy = (uint32_t)(iv & 255);
-        } else {
-            x0 = v3d_ifloor(u); y0 = v3d_ifloor(v);
-            fx = (uint32_t)((u - (float)x0) * 256.0f); fy = (uint32_t)((v - (float)y0) * 256.0f);
-            if (fx > 255) fx = 255;
-            if (fy > 255) fy = 255;
+#else
+    (void)ls; (void)lt;
+#endif
+    v3d_vgen(q, ks1, n); v3d_vgen(q, kt1, n);
+    if (!t->lin) {
+        switch (type) {
+        case 0: V3D_NEAREST_LOOP(V3D_LD_RGBA, 4) break;
+        case 1: V3D_NEAREST_LOOP(V3D_LD_RGBX, 4) break;
+        case 4: V3D_NEAREST_LOOP(V3D_LD_565, 2) break;
+        default: V3D_NEAREST_LOOP(V3D_LD_GEN, t->bpp) break;
         }
-        if (fx == 0 && fy == 0) {
-            out[l] = ((unsigned)x0 < (unsigned)w && (unsigned)y0 < (unsigned)h) ? v3d_tex_fetch_in(t, x0, y0) : v3d_tex_fetch(t, x0, y0);
-            continue;
-        }
-        uint32_t c00, c10, c01, c11;
-        if ((unsigned)x0 < (unsigned)(w - 1) && (unsigned)y0 < (unsigned)(h - 1)) {
-            c00 = v3d_tex_fetch_in(t, x0, y0); c10 = v3d_tex_fetch_in(t, x0 + 1, y0);
-            c01 = v3d_tex_fetch_in(t, x0, y0 + 1); c11 = v3d_tex_fetch_in(t, x0 + 1, y0 + 1);
-        } else {
-            c00 = v3d_tex_fetch(t, x0, y0); c10 = v3d_tex_fetch(t, x0 + 1, y0);
-            c01 = v3d_tex_fetch(t, x0, y0 + 1); c11 = v3d_tex_fetch(t, x0 + 1, y0 + 1);
-        }
-        uint32_t r = 0;
-        for (int i = 0; i < 4; i++) {
-            uint32_t a = (c00 >> (8 * i)) & 255, b = (c10 >> (8 * i)) & 255, c = (c01 >> (8 * i)) & 255, d = (c11 >> (8 * i)) & 255;
-            uint32_t top = a * (256 - fx) + b * fx, bot = c * (256 - fx) + d * fx;
-            r |= (((top * (256 - fy) + bot * fy) + 32768) >> 16 & 255) << (8 * i);
-        }
-        out[l] = r;
+        return;
+    }
+    switch (type) {
+    case 0: V3D_LINEAR_LOOP(V3D_LD_RGBA, 4) break;
+    case 1: V3D_LINEAR_LOOP(V3D_LD_RGBX, 4) break;
+    case 4: V3D_LINEAR_LOOP(V3D_LD_565, 2) break;
+    default: V3D_LINEAR_LOOP(V3D_LD_GEN, t->bpp) break;
     }
 }
 
@@ -556,12 +737,27 @@ static void v3d_dec_write(struct v3d_dec *d, struct v3d_dstate *st, int waddr, i
 
 static int v3d_row_in(const uint32_t *r, const uint32_t *a, const uint32_t *b) { return r == a || r == b; }
 
+/* index of the vary row [p] points at, or -1 */
+static int v3d_vary_idx(const struct v3d_qpu *q, const uint32_t *p) {
+    const uint32_t *b = &q->vary[0][0];
+    if (p && p >= b && p < b + 8 * V3D_LANES) return (int)((p - b) / V3D_LANES);
+    return -1;
+}
+/* rows no program can change while it runs (vary rows, pixel coordinates, constants): a micro-op may keep reading them later */
+static int v3d_row_stable(const struct v3d_dstate *st, const uint32_t *p) {
+    const struct v3d_qpu *q = st->q;
+    if (v3d_vary_idx(q, p) >= 0 || p == q->px || p == q->py || p == q->zero) return 1;
+    const uint32_t *c = &st->job->consts[0][0];
+    return p >= c && p < c + (uint32_t)V3D_MAX_CONSTS * V3D_LANES;
+}
+
 /* Decodes the program of a draw. Returns 0 or a negative error:
  * -1 runs off the code, -2 branch, -3 never ends, -4 does not fit the decode buffers */
 static int v3d_decode(struct v3d_dec *d, struct v3d_dstate *st, struct v3d_prog *pg) {
     const struct v3d_prim *pr = st->pr;
     struct v3d_qpu *q = st->q;
     int pc = 0, end_cd = -1, nuni = 0, nvr = 0, have_t = 0, fq[4], nfq = 0, nvary = 0;
+    const uint32_t *t_row = q->tmu_t;
     st->flags = 0; st->w_ra15 = st->w_rb15 = 0;
     for (int n = 0; n < V3D_MAX_QPU_INSNS; n++, pc++) {
         if ((uint32_t)(pc * 8 + 8) > pr->code_avail) return -1;
@@ -617,10 +813,20 @@ static int v3d_decode(struct v3d_dec *d, struct v3d_dstate *st, struct v3d_prog 
             if (dirA && eff_mul && (v3d_row_in(rowA, ma, mb) || rowA == rowM)) dirA = 0;
             if (dirM && eff_add && rowA == rowM) dirM = 0;
             uint32_t *tA = 0, *tM = 0;
+            /* 'or x, a, a' / 'and x, a, a' is a plain move: when the value only feeds a TMU / TLB / packed write, read the source
+             * row itself instead of copying it (the mul pipe must not overwrite that row first) */
+#if V3D_FAST_TMU
+            int movA = eff_add && !dirA && (opa == 21 || opa == 20) && a == b && !(dirM && rowM == a);
+#else
+            int movA = 0;
+#endif
             if (eff_add) {
-                if (dirA) { tA = rowA; (void)v3d_plain_row(st, wadd, to_b_add); }
-                else tA = q->tmp[st->ntmp++];
-                struct v3d_uop *u = v3d_emit(d, UK_ADD); u->a = (uint8_t)opa; u->d = tA; u->s0 = a; u->s1 = b;
+                if (movA) tA = (uint32_t *)a;
+                else {
+                    if (dirA) { tA = rowA; (void)v3d_plain_row(st, wadd, to_b_add); }
+                    else tA = q->tmp[st->ntmp++];
+                    struct v3d_uop *u = v3d_emit(d, UK_ADD); u->a = (uint8_t)opa; u->d = tA; u->s0 = a; u->s1 = b;
+                }
             }
             if (eff_mul) {
                 if (dirM) { tM = rowM; (void)v3d_plain_row(st, wmul, to_b_mul); }
@@ -632,7 +838,11 @@ static int v3d_decode(struct v3d_dec *d, struct v3d_dstate *st, struct v3d_prog 
                 const uint32_t *val = k == 0 ? tA : tM;
                 if (!eff || dir) continue;
                 if (w >= 56 && w <= 59) {
-                    if (w == 57) { struct v3d_uop *u = v3d_emit(d, UK_TLAT); u->s0 = val; have_t = 1; }
+                    if (w == 57) {
+                        if (V3D_FAST_TMU && v3d_row_stable(st, val)) t_row = val;                     /* the TMU reads it where it is */
+                        else { struct v3d_uop *u = v3d_emit(d, UK_TLAT); u->s0 = val; t_row = q->tmu_t; }
+                        have_t = 1;
+                    }
                     else if (w == 56) {
                         uint32_t p0 = 0, p1 = 0; int twod = have_t;
                         if (have_t) { p0 = v3d_uniw(pr, nuni++); p1 = v3d_uniw(pr, nuni++); }
@@ -648,7 +858,11 @@ static int v3d_decode(struct v3d_dec *d, struct v3d_dstate *st, struct v3d_prog 
                                 t->bpp = v3d_texel_bytes(t->type);
                                 if (st->mem->stage_limit && base < st->mem->stage_limit) v3d_stage_disable(st->job);
                                 t->p = v3d_map(st->mem, base, &av); t->av = av; if (!t->p) t->av = 0;
-                                struct v3d_uop *u = v3d_emit(d, UK_TMU2D); u->d = q->fifo[slot]; u->s0 = val; u->x = (uint32_t)(d->t0 + d->nt); d->nt++;
+                                struct v3d_uop *u = v3d_emit(d, UK_TMU2D); u->d = q->fifo[slot]; u->s0 = val; u->s1 = t_row; u->x = (uint32_t)(d->t0 + d->nt); d->nt++;
+                                if (V3D_FAST_TMU && st->affine) {                      /* both coordinates are vary rows: the span is a straight line */
+                                    int ks = v3d_vary_idx(q, val), kt = v3d_vary_idx(q, t_row);
+                                    if (ks >= 0 && kt >= 0) { u->a = (uint8_t)(ks + 1); u->b = (uint8_t)(kt + 1); }
+                                }
                             } else {
                                 struct v3d_uop *u = v3d_emit(d, UK_TMURAW); u->d = q->fifo[slot]; u->s0 = val;
                             }
@@ -668,7 +882,20 @@ static int v3d_decode(struct v3d_dec *d, struct v3d_dstate *st, struct v3d_prog 
         if ((sig == 3 || sig == 9) && end_cd < 0) end_cd = 2;
         if (end_cd >= 0) {
             if (end_cd-- == 0) {
-                pg->nvary = (uint8_t)nvary; pg->flags = (uint8_t)st->flags;
+                pg->nvary = (uint8_t)nvary; pg->flags = (uint8_t)st->flags; pg->vskip = 0;
+#if V3D_FAST_TMU && V3D_FAST_VARY
+                if (st->affine) {
+                    unsigned need = 0;
+                    for (int i = 0; i < d->nu; i++) {
+                        const struct v3d_uop *uo = &d->u[i];
+                        if (uo->k == UK_TMU2D && uo->a && uo->b) continue;      /* these read the rows only through their linear description */
+                        int k0 = v3d_vary_idx(q, uo->s0), k1 = v3d_vary_idx(q, uo->s1);
+                        if (k0 >= 0) need |= 1u << k0;
+                        if (k1 >= 0) need |= 1u << k1;
+                    }
+                    pg->vskip = (uint8_t)(((1u << nvary) - 1u) & ~need & 0xffu);
+                }
+#endif
                 return 0;
             }
         }
@@ -744,7 +971,7 @@ static void v3d_exec_prog(struct v3d_job *job, struct v3d_qpu *q, const struct v
         case UK_MUL: v3d_k_mul(u->a, d, a, b, n); break;
         case UK_UNPACK: v3d_unpack(d, a, u->a, u->b, n); break;
         case UK_TLAT: for (l = 0; l < n; l++) q->tmu_t[l] = a[l]; break;
-        case UK_TMU2D: v3d_tmu_2d_run(&job->tex[u->x], a, q->tmu_t, d, n); break;
+        case UK_TMU2D: v3d_tmu_2d_run(q, &job->tex[u->x], a, b, d, n, u->a, u->b); break;
         case UK_TMURAW: v3d_tmu_raw_run(job, a, d, n); break;
         case UK_POP: for (l = 0; l < n; l++) d[l] = a[l]; break;
         case UK_TREAD: for (l = 0; l < n; l++) q->r4[l] = q->tilerow[l]; break;
@@ -958,13 +1185,13 @@ static const struct v3d_prog *v3d_prog_get(struct v3d_job *job, struct v3d_draw 
             dec.tex = job->tex + (V3D_MAX_TEX - V3D_SCR_TEX); dec.t0 = V3D_MAX_TEX - V3D_SCR_TEX; dec.maxt = V3D_SCR_TEX;
         }
         dec.nu = 0; dec.nc = 0; dec.c0 = 0; dec.nt = 0;
-        struct v3d_prog tmp; tmp.state = 0; tmp.nvary = 0; tmp.flags = 0; tmp.nuop = 0; tmp.uops = 0;
+        struct v3d_prog tmp; tmp.state = 0; tmp.nvary = 0; tmp.flags = 0; tmp.vskip = 0; tmp.nuop = 0; tmp.uops = 0;
         int r = v3d_decode(&dec, &st, &tmp);
         if (r == 0) {
-            if (!use_scratch) { pg->state = 1; pg->uops = dec.u; pg->nuop = (uint16_t)dec.nu; pg->nvary = tmp.nvary; pg->flags = tmp.flags;
+            if (!use_scratch) { pg->state = 1; pg->uops = dec.u; pg->nuop = (uint16_t)dec.nu; pg->nvary = tmp.nvary; pg->flags = tmp.flags; pg->vskip = tmp.vskip;
                 job->nu += dec.nu; job->nc += dec.nc; job->ntex += dec.nt; return pg; }
             pg->state = 3;
-            job->scratch.state = 3; job->scratch.uops = dec.u; job->scratch.nuop = (uint16_t)dec.nu; job->scratch.nvary = tmp.nvary; job->scratch.flags = tmp.flags;
+            job->scratch.state = 3; job->scratch.uops = dec.u; job->scratch.nuop = (uint16_t)dec.nu; job->scratch.nvary = tmp.nvary; job->scratch.flags = tmp.flags; job->scratch.vskip = tmp.vskip;
             return &job->scratch;
         }
         if (r == -4 && !use_scratch) continue;            /* arena full: try the scratch area */
@@ -982,13 +1209,14 @@ static void v3d_span_setup(struct v3d_qpu *q, const struct v3d_prog *pg, const s
                            int64_t s12, int64_t s20, int64_t s01, int xa, int y, int lane0, int n) {
     int l, k;
     int nf = pg->nvary > 8 ? 8 : pg->nvary, np = pr->nvary > 8 ? 8 : (int)pr->nvary;
+    for (k = 0; k < 8; k++) { q->vlin[k].ok = 0; q->vgen[k] = 1; }
     if (pg->flags & PF_PX) for (l = 0; l < n; l++) q->px[l] = (uint32_t)(xa + l);
     if (pg->flags & PF_PY) for (l = 0; l < n; l++) q->py[l] = (uint32_t)y;
     /* element number: the position inside a run that starts at the left of the triangle's bounding box in this tile, as before */
     if (pg->flags & PF_LANE) for (l = 0; l < n; l++) q->lane15[l] = (uint32_t)((lane0 + l) & 15);
     if (pg->flags & PF_RB15) { uint32_t one = v3d_f2u(1.0f); for (l = 0; l < n; l++) q->rb[15][l] = one; }
     float w0 = v0->invw, w1 = v1->invw, w2 = v2->invw;
-    for (k = np; k < nf; k++) for (l = 0; l < n; l++) q->vary[k][l] = 0;
+    for (k = np; k < nf; k++) { for (l = 0; l < n; l++) q->vary[k][l] = 0; q->vlin[k].b0 = 0.0f; q->vlin[k].dk = 0.0f; q->vlin[k].ok = affine; }
     if (np < nf) nf = np;
     if (affine) {
         if (pg->flags & PF_RA15) { uint32_t one = v3d_f2u(1.0f); for (l = 0; l < n; l++) q->ra[15][l] = one; }
@@ -1001,6 +1229,8 @@ static void v3d_span_setup(struct v3d_qpu *q, const struct v3d_prog *pg, const s
                 float b = l0 * v0->vary[k] + l1 * v1->vary[k] + l2 * v2->vary[k];
                 float dk = d0 * v0->vary[k] + d1 * v1->vary[k] + d2 * v2->vary[k];
                 uint32_t *row = q->vary[k];
+                q->vlin[k].b0 = b; q->vlin[k].dk = dk; q->vlin[k].ok = 1;
+                if ((pg->vskip >> k) & 1) { q->vgen[k] = 0; continue; }       /* only linear TMU lookups read it; made on demand */
                 for (l = 0; l < n; l++) { row[l] = v3d_f2u(b); b += dk; }
             }
             return;

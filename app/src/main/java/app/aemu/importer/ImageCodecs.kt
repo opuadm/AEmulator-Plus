@@ -67,7 +67,7 @@ internal object ImageCodecs {
 
     /** Brotli has no magic: a ".br" name decides; otherwise the stream must decode to the start of a known filesystem. */
     private fun isBrotli(h: ByteArray, name: String?): Boolean {
-        if (name != null && name.endsWith(".br", true) && !name.endsWith(".new.dat.br", true)) return true
+        if (name != null && name.endsWith(".br", true) && !TransferList.isDataName(name)) return true
         if (h.size < 256 || fsMagic(h, h.size)) return false
         return try {
             val s = ArcStreams.brotli(ByteArrayInputStream(h))

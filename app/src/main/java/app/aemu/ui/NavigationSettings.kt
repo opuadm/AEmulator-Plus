@@ -66,7 +66,8 @@ internal fun NavigationSettings(s: VmSettings, preRelease: Boolean = false, xper
     }
     // a pre-1.0 image has one combined keypad and keyboard window of its own, always on: neither input method applies
     if (!preRelease) {
-        Toggle(stringResource(R.string.vi_mouse_keyboard), stringResource(R.string.vi_mouse_keyboard_sub), s.mouseKeyboard) { set(s.copy(mouseKeyboard = it)) }
+        Toggle(stringResource(R.string.vi_mouse), stringResource(R.string.vi_mouse_sub), s.mouse) { set(s.copy(mouse = it)) }
+        Toggle(stringResource(R.string.vi_keyboard), stringResource(R.string.vi_keyboard_sub), s.keyboard) { set(s.copy(keyboard = it)) }
         Toggle(stringResource(R.string.vi_keypad), stringResource(R.string.vi_keypad_sub), s.keypad) { set(s.copy(keypad = it)) }
         Toggle(stringResource(R.string.vi_spen), stringResource(R.string.vi_spen_sub), s.spen) { set(s.copy(spen = it)) }
         // only for an R800 machine (the caller decides: the app-wide defaults have no model and never pass it)

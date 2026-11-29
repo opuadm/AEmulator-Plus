@@ -36,6 +36,8 @@ internal object HuaweiApp {
     class Packet(
         val id: Int, val offset: Long, val dataOffset: Long, val size: Long, val blockSize: Int,
         val hardware: String, val date: String,
+        /** 16-byte type field after the time (0x3C): "SYSTEM", "VENDOR", "CUST" ... on Kirin packages, "INPUT" on old ones; "" when not printable */
+        val name: String = "",
     ) {
         val blocks: Int get() = if (blockSize > 0) ((size + blockSize - 1) / blockSize).toInt() else 0
         override fun toString() = "id 0x%02x, %d bytes".format(id, size)
@@ -63,10 +65,16 @@ internal object HuaweiApp {
             if (hl != FIXED + 2 * blocks) throw IOException("Huawei update: corrupt packet header at 0x${pos.toString(16)}")
             val data = pos + hl
             if (data + size > src.size) throw IOException("Huawei update: truncated file (packet at 0x${pos.toString(16)} needs ${data + size} bytes)")
-            out.add(Packet(id, pos, data, size, bs, cstr(b, 0x0C, 8), cstr(b, 0x1C, 16)))
+            out.add(Packet(id, pos, data, size, bs, cstr(b, 0x0C, 8), cstr(b, 0x1C, 16), typeName(b)))
             pos = (data + size + 3) and 3L.inv()
         }
         return out
+    }
+
+    /** The type field at 0x3C when it is a plain upper-case identifier (letters, digits, '_'), else "". */
+    private fun typeName(b: ByteBuffer): String {
+        val t = cstr(b, 0x3C, 16).trim()
+        return if (t.isNotEmpty() && t.all { it in 'A'..'Z' || it in '0'..'9' || it == '_' }) t else ""
     }
 
     /** Number of blocks of [p] whose CRC does not match the packet's checksum table (0 = intact). */

@@ -587,4 +587,6 @@
     <string name="nav_hide">Android баскыч тилкесин жашыруу</string>
     <string name="vs_gl_trace">GL чакырууларын жазуу (ката билдирүүлөрү үчүн)</string>
     <string name="vs_gl_trace_sub">Эстутумда GPU-көпүрөсүнүн акыркы 16 000 чакыруусун GL катасы жана ар бир тартуу абалы менен кармайт жана аларды журнал экспортуна gl-trace.txt катары кошот. Тартууну бир аз жайлатат, ошондуктан адатта өчүк калтырыңыз. Туура эмес тартылган экранды ачыңыз, анан журналдарды экспорттоңуз. Кийинки иштетүүдө күчүнө кирет.</string>
+    <string name="vs_folder_share">Папканы бөлүшүү</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

@@ -585,4 +585,6 @@
     <string name="nav_hide">Piilota Androidin painikerivi</string>
     <string name="vs_gl_trace">Tallenna GL-kutsut (virheraportteja varten)</string>
     <string name="vs_gl_trace_sub">Pitää muistissa viimeiset 16 000 GPU-sillan kutsua GL-virheineen ja kunkin piirron tiloineen ja lisää ne lokien vientiin tiedostona gl-trace.txt. Hidastaa piirtoa hieman, joten pidä se yleensä pois päältä. Avaa väärin piirtyvä näyttö ja vie sitten lokit. Astuu voimaan seuraavalla käynnistyksellä.</string>
+    <string name="vs_folder_share">Kansion jakaminen</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

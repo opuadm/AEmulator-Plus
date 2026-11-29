@@ -576,4 +576,6 @@
     <string name="nav_hide">پنهان‌کردن نوار دکمه‌های اندروید</string>
     <string name="vs_gl_trace">ثبت فراخوانی‌های GL (برای گزارش خطا)</string>
     <string name="vs_gl_trace_sub">آخرین ۱۶٬۰۰۰ فراخوانی پل GPU را همراه خطای GL و وضعیت هر رسم در حافظه نگه می‌دارد و آن‌ها را به‌صورت gl-trace.txt به خروجی گزارش‌ها می‌افزاید. رسم را کمی کند می‌کند، پس معمولاً خاموش بگذارید. صفحه‌ای را که بد رسم می‌شود باز کنید، سپس گزارش‌ها را خروجی بگیرید. در راه‌اندازی بعدی اعمال می‌شود.</string>
+    <string name="vs_folder_share">اشتراک‌گذاری پوشه</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

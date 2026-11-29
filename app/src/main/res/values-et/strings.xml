@@ -584,4 +584,6 @@
     <string name="nav_hide">Peida Androidi nupuriba</string>
     <string name="vs_gl_trace">Logi GL-kutsed (veateadete jaoks)</string>
     <string name="vs_gl_trace_sub">Hoiab mälus viimast 16 000 GPU-silla kutset koos GL-vea ja iga joonistuse olekuga ning lisab need logiekspordile failina gl-trace.txt. Aeglustab joonistamist veidi, seega hoia tavaliselt väljas. Ava vale joonistusega ekraan ja ekspordi seejärel logid. Mõjub järgmisel käivitusel.</string>
+    <string name="vs_folder_share">Kausta jagamine</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

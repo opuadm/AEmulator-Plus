@@ -587,4 +587,6 @@
     <string name="nav_hide">Android tugmalar panelini yashirish</string>
     <string name="vs_gl_trace">GL chaqiruvlarini yozib olish (xato hisobotlari uchun)</string>
     <string name="vs_gl_trace_sub">Xotirada GPU ko‘prigining oxirgi 16 000 chaqiruvini GL xatosi va har bir chizish holati bilan saqlaydi va ularni jurnal eksportiga gl-trace.txt sifatida qo‘shadi. Chizishni biroz sekinlashtiradi, shuning uchun odatda o‘chirilgan qoldiring. Noto‘g‘ri chiziladigan ekranni oching, so‘ng jurnallarni eksport qiling. Keyingi ishga tushishda kuchga kiradi.</string>
+    <string name="vs_folder_share">Jildni ulashish</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

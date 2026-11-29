@@ -16,6 +16,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -24,6 +26,11 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -61,6 +68,12 @@ private fun CatalogScreen(onBack: () -> Unit) {
     // the sub category folder open inside the selected section, -1 = the section itself
     var selectedSub by rememberSaveable { mutableIntStateOf(-1) }
     var submitting by rememberSaveable { mutableStateOf(false) }
+    // search across every variant and folder; while it is open the results replace the section / folder navigation
+    var searching by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    val searchFocus = remember { FocusRequester() }
+    val searchActive = searching && query.isNotBlank()
+    val hits = remember(catalog, query) { if (searching) catalog?.search(query).orEmpty() else emptyList() }
     val apiBase = CatalogUrls.apiBase(source)
     // The download runs in RomDownloadService, so it goes on with the screen off or the app minimised. A download
     // button first checks the link: a file (binary / archive) is downloaded and handed to the importer on the home
@@ -108,7 +121,8 @@ private fun CatalogScreen(onBack: () -> Unit) {
     val sub = section?.subsections?.getOrNull(selectedSub)
     // one level up: folder -> section -> index
     val goUp: () -> Unit = { if (selectedSub >= 0) selectedSub = -1 else selectedSection = -1 }
-    BackHandler(enabled = selectedSection >= 0) { goUp() }
+    BackHandler(enabled = searching || selectedSection >= 0) { if (searching) { searching = false; query = "" } else goUp() }
+    LaunchedEffect(searching) { if (searching) runCatching { searchFocus.requestFocus() } }
     LaunchedEffect(source, revision) {
         loading = true
         error = null
@@ -123,13 +137,28 @@ private fun CatalogScreen(onBack: () -> Unit) {
         finally { loading = false }
     }
     Scaffold(topBar = {
-        TopAppBar(title = { Text(sub?.name ?: section?.name?.ifEmpty { stringResource(R.string.catalog_roms) }
-            ?: stringResource(R.string.catalog_title)) }, navigationIcon = {
-            IconButton(onClick = { if (selectedSection >= 0) goUp() else onBack() }) {
+        TopAppBar(title = {
+            if (searching) TextField(
+                value = query, onValueChange = { query = it }, singleLine = true,
+                placeholder = { Text(stringResource(R.string.catalog_search_hint)) },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent),
+                modifier = Modifier.fillMaxWidth().focusRequester(searchFocus))
+            else Text(sub?.name ?: section?.name?.ifEmpty { stringResource(R.string.catalog_roms) }
+                ?: stringResource(R.string.catalog_title))
+        }, navigationIcon = {
+            IconButton(onClick = { if (searching) { searching = false; query = "" } else if (selectedSection >= 0) goUp() else onBack() }) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(
-                    if (selectedSection >= 0 && selectedSub < 0) R.string.catalog_back_sections else R.string.back))
+                    if (searching) R.string.catalog_search_close
+                    else if (selectedSection >= 0 && selectedSub < 0) R.string.catalog_back_sections else R.string.back))
             }
         }, actions = {
+            if (searching) {
+                if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Rounded.Close, stringResource(R.string.catalog_search_clear)) }
+                return@TopAppBar
+            }
+            IconButton(onClick = { searching = true }) { Icon(Icons.Rounded.Search, stringResource(R.string.catalog_search)) }
             if (apiBase != null) IconButton(onClick = { submitting = true }) { Icon(Icons.Rounded.Add, stringResource(R.string.submit_action)) }
             IconButton(onClick = { selectedSection = -1; selectedSub = -1; revision++ }, enabled = !loading) { Icon(Icons.Rounded.Refresh, stringResource(R.string.catalog_refresh)) }
         })
@@ -147,7 +176,7 @@ private fun CatalogScreen(onBack: () -> Unit) {
                 }
             } }
             catalog?.let { list ->
-                if (selectedSection < 0 && list.motd.isNotEmpty()) item {
+                if (!searching && selectedSection < 0 && list.motd.isNotEmpty()) item {
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
                         Text(list.motd, Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
                     }
@@ -158,7 +187,26 @@ private fun CatalogScreen(onBack: () -> Unit) {
                         color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
                 if (list.sections.isEmpty()) item { Text(stringResource(R.string.catalog_no_roms)) }
-                if (section == null) list.sections.forEachIndexed { sectionIndex, entry ->
+                if (searching) {
+                    if (searchActive && hits.isEmpty()) item(key = "search-empty") {
+                        Text(stringResource(R.string.catalog_search_empty), Modifier.padding(vertical = 8.dp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (searchActive) item(key = "search-count") {
+                        Text(pluralStringResource(R.plurals.catalog_search_results, hits.size, hits.size),
+                            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (searchActive) hits.forEachIndexed { i, hit ->
+                        item(key = "hit-$i") {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                val where = listOfNotNull(hit.section.ifEmpty { null }, hit.folder).joinToString(" › ")
+                                if (where.isNotEmpty()) Text(where, style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp))
+                                CatalogRomCard(hit.rom, startDownload)
+                            }
+                        }
+                    }
+                } else if (section == null) list.sections.forEachIndexed { sectionIndex, entry ->
                     item(key = "section-$sectionIndex") {
                         Card(Modifier.fillMaxWidth()) {
                             ListItem(modifier = Modifier.clickable { selectedSection = sectionIndex },

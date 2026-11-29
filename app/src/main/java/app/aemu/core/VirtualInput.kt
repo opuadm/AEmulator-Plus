@@ -6,7 +6,8 @@ import java.nio.ByteOrder
 
 /**
  * Pure logic of the two optional input methods (VM settings › Controls):
- *  - "Mouse and keyboard": an emulated touchpad + keyboard replace the touch screen ([TouchpadProtocol], [KeyboardLatch]);
+ *  - "Mouse": an emulated touchpad replaces the touch screen ([TouchpadProtocol]);
+ *  - "Keyboard": an emulated keyboard device ([KeyboardLatch]); never touches the touch screen or the mouse;
  *  - "Keypad": feature-phone keys sent through the ordinary key device ([Keypad]); never disables touch.
  *  - "S-Pen": an extra pen digitizer ([SPenProtocol]); a toggle decides whether touches go to it or to the touch screen.
  */
@@ -380,7 +381,7 @@ class SPenProtocol {
     }
 }
 
-/** What the guest must provide for [VmSettings.mouseKeyboard]; the keypad needs nothing but the ordinary key device. */
+/** What the guest must provide for [VmSettings.mouse] and [VmSettings.keyboard]; the keypad needs nothing but the ordinary key device. */
 object VirtualInputPolicy {
     /**
      * The emulated evdev nodes (aemu-touchpad, aemu-keyboard) come from the guest shim on the qemu engines (libaemushim,

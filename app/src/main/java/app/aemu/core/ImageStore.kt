@@ -18,6 +18,40 @@ class VmPaths(val ctx: Context, val id: String) {
     val propsTemplate: File get() = File(dir, "props.base")
     val fb: File get() = File(root, "dev/graphics/fb0")
     val binderSock: File get() = File(bin, "binder.sock")
+    // Added for AEmulator Plus (2026-11-28): the emulated TUN hub (native/tund). A per-VM setting (VmSettings.vpn, on by default);
+    // while a VPN app's tunnel is up it changes how every guest connection leaves (docs/emulated-vpn.md).
+    val tundSock: File get() = File(bin, "tund.sock")
+    val tundBin: File get() = nativeBin("libtund64.so")
+    /** this build has the hub (whether the VM uses it is the VM's setting, [VmSettings.vpn]) */
+    val tunActive: Boolean get() = tundBin.isFile
+    /** raised by tund while a tunnel with an address is up: the runner redirects the guest's connections only then */
+    val tundFlag: File get() = File(bin, "tund.capture")
+    /** "<connection door port> <DNS door port>", written by tund once it is ready */
+    val tundPorts: File get() = File(bin, "tund.ports")
+    /** optional: guest uids (comma separated) whose sockets are never captured, for a VPN app whose own connections loop back into its tunnel */
+    val tunExempt: File get() = File(bin, "tun.exempt")
+    /** optional: the resolver DNS queries go to through the tunnel (one IPv4 address); default 1.1.1.1 */
+    val tunDns: File get() = File(bin, "tun.dns")
+    /** optional: the IPv6 resolver for a tunnel that has only an IPv6 address (one IPv6 literal); default 2606:4700:4700::1111 */
+    val tunDns6: File get() = File(bin, "tun.dns6")
+
+    /**
+     * The guest runner's environment for the emulated VPN, or null when it is not to be on: the hub must be up and the HTTP debugger
+     * off (both use the runner's connect() redirect, AEMU64_NETDBG / AEMU64_NETDNS). Null leaves /dev/net/tun absent and every
+     * connection direct, as before: a half-working VPN is worse than none.
+     */
+    fun tunEnv(debuggerOn: Boolean): Map<String, String>? {
+        if (!tunActive || debuggerOn || !tundSock.exists()) return null
+        val p = runCatching { tundPorts.readText().trim().split(" ").map { it.toInt() } }.getOrNull()
+            ?.takeIf { it.size == 2 && it[0] > 0 && it[1] > 0 } ?: return null
+        val m = linkedMapOf(
+            "AEMU64_TUND" to tundSock.absolutePath, "AEMU64_TUNFLAG" to tundFlag.absolutePath,
+            "AEMU64_NETDBG" to p[0].toString(), "AEMU64_NETDNS" to p[1].toString(),
+        )
+        val ex = runCatching { tunExempt.readText().filter { it.isDigit() || it == ',' }.take(70) }.getOrDefault("")
+        if (ex.isNotEmpty()) m["AEMU64_TUNEXEMPT"] = ex
+        return m
+    }
     val hwbinderSock: File get() = File(bin, "hwbinder.sock")
     val vndbinderSock: File get() = File(bin, "vndbinder.sock")
     val inputSock: File get() = File(bin, "input.sock")

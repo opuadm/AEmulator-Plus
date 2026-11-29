@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="m_install_app">安装手机上的应用…</string>
+    <string name="m_install_app_title">选择手机上的应用</string>
+    <string name="m_install_app_sub">把手机上已安装应用的 APK 复制到虚拟机并安装。</string>
+    <string name="m_install_app_search">搜索应用</string>
+    <string name="m_install_app_empty">没有找到应用</string>
+    <string name="m_install_app_start">正在安装 %1$s…</string>
+    <string name="m_install_app_done">已安装 %1$s</string>
+    <string name="m_install_app_no_apk">无法读取该应用的 APK</string>
+    <string name="m_install_obb">正在复制游戏数据…</string>
+    <string name="m_install_bundle_empty">此文件中没有可安装的 APK</string>
+    <string name="m_install_bundle_needs_api21">此文件由多个 APK 组成，需要 Android 5.0 或更高版本</string>
+    <string name="m_install_abi_hint">应用的原生库（%1$s）与此系统不匹配，可能无法运行。</string>
+</resources>

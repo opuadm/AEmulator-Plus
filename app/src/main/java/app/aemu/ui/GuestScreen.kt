@@ -53,12 +53,22 @@ class GuestScreen(ctx: Context, val w: Int, val h: Int) : View(ctx) {
             mappedIno = -1
             poke()
         }
+    /** Samsung 2.x boot logo only: start as RGB565 (what the guest's fb0 reports) and switch to BGRA_8888, two pages, the moment the guest
+     *  writes into the area behind the first 16-bit page, which a 16-bit picture never touches. Bytes already there when the logo
+     *  starts (an earlier run's) are the baseline, not a verdict. */
+    @Volatile var logoAuto = false
+        set(v) { field = v; logoBase = -1L; logoCheckAt = 0L }
+    private var logoBase = -1L
+    private var logoCheckAt = 0L
     private val pageHash = LongArray(8)
+    /** the sampled words of page pg are all equal: the page holds a pure clear (the first job of a frame), not a picture */
+    private val pageFlat = BooleanArray(8)
+    private var shownFlat = true
     private var panMode = false
     private var lastChanged = 0
     private var postSeen = 0
     /** the menu entry "Screen mode" picks how a V3D firmware's frames are shown: 0 = the page that changed last, at once; 1 = the page the
-     *  last job drew in, once the job count has been still for a moment; 2 = like 1 and never while a job runs. Default 1. */
+     *  last job drew in, once the job count has been still for a moment and no job runs (2 is kept as an alias); 3 = show it as soon as it is not black. Default 1. */
     @Volatile var fbMode = 1
     private var traceBusy = 0
     private var traceSeq = 0
@@ -87,7 +97,7 @@ class GuestScreen(ctx: Context, val w: Int, val h: Int) : View(ctx) {
     private var quiet = 0
     @Volatile private var live = false
     private val gate = Object()
-    private companion object { const val POST_MAGIC = 0x31544f50; const val SETTLE_MS = 10L; const val SETTLE_MAX_MS = 50L; const val BUSY_MAX_MS = 400L; const val BLACK_HOLD_MS = 150L }
+    private companion object { const val POST_MAGIC = 0x31544f50; const val SETTLE_MS = 10L; const val SETTLE_MAX_MS = 50L; const val BUSY_MAX_MS = 400L; const val BLACK_HOLD_MS = 150L; const val FLAT_HOLD_MS = 500L }
     private val paint = Paint().apply { isFilterBitmap = true }
     private val dst = Rect()
 
@@ -129,6 +139,7 @@ class GuestScreen(ctx: Context, val w: Int, val h: Int) : View(ctx) {
         }
         if (passthrough) return
         val f = fb ?: return
+        if (logoAuto && format == 0) detectLogoFormat(f)
         val pixels = w.toLong() * h * (if (format == 0) 2 else 4)
         if (buf != null) {
             val ino = runCatching { android.system.Os.stat(f.absolutePath).st_ino }.getOrDefault(0L)
@@ -154,7 +165,10 @@ class GuestScreen(ctx: Context, val w: Int, val h: Int) : View(ctx) {
                 var hh = 0L
                 var j = (pg * pixels).toInt()
                 val end = j + pixels.toInt() - 4 - (if (pg == n - 1) 16 else 0)
-                while (j <= end) { hh = 31 * hh + b.getInt(j); j += 2048 }
+                val w0 = b.getInt(j)
+                var flat = true
+                while (j <= end) { val wv = b.getInt(j); hh = 31 * hh + wv; if (wv != w0) flat = false; j += 2048 }
+                pageFlat[pg] = flat
                 if (hh != pageHash[pg]) { pageHash[pg] = hh; lastChanged = pg; if (!panMode || fbMode == 0) page = pg }
             }
             if (autoPages) {
@@ -175,7 +189,7 @@ class GuestScreen(ctx: Context, val w: Int, val h: Int) : View(ctx) {
                 } else if (r != null) {
                     panMode = true
                     val t = System.currentTimeMillis()
-                    val busy = r.third != 0 && fbMode == 2
+                    val busy = r.third != 0      // modes 1 and 2 alike: a page is never shown while a job is still drawing into it
                     traceBusy = r.third; traceSeq = r.second
                     if (r.second != postSeen || busy) { postSeen = r.second; postOff = r.first; lastMove = t; if (unsettledSince == 0L) unsettledSince = t }
                     if (unsettledSince == 0L) { quiet++; return }
@@ -183,10 +197,16 @@ class GuestScreen(ctx: Context, val w: Int, val h: Int) : View(ctx) {
                     // translation); the longer cap only guards against a record left busy by a process that died mid-job
                     if (t - lastMove < SETTLE_MS && t - unsettledSince < (if (busy) BUSY_MAX_MS else SETTLE_MAX_MS)) return
                     if (busy && t - unsettledSince < BUSY_MAX_MS) return
+                    val cand = (postOff.toLong() / pixels).toInt().coerceIn(0, n - 1)
+                    // The first job of a frame clears the page and the compose job follows after the guest has built it (slow under
+                    // translation, no job runs in between): a flat page after a real picture is the start of the next frame, keep the
+                    // picture on screen until a job has been absent for FLAT_HOLD_MS (then it is a really blank screen).
+                    if (pageFlat[cand] && !shownFlat && t - lastMove < FLAT_HOLD_MS) return
                     unsettledSince = 0L
-                    page = (postOff.toLong() / pixels).toInt().coerceIn(0, n - 1)
+                    page = cand
                     // a record that names a page with nothing in it: show the page that changed last
                     if (pageHash[page] == 0L && pageHash[lastChanged] != 0L) page = lastChanged
+                    shownFlat = pageFlat[page]
                 }
             }
         }
@@ -229,6 +249,38 @@ class GuestScreen(ctx: Context, val w: Int, val h: Int) : View(ctx) {
                 if (now - changedAt > 1000) { fps = changed * 1000f / (now - changedAt); changed = 0; changedAt = now; android.util.Log.d("aemu-screen", "fb0 %.1f fps".format(fps)) }
             }
             postInvalidate()
+        }
+    }
+
+    /** A look at the second half of the 16-bit area (4 times a second at most); see [logoAuto]. The 16 bytes after the first page hold the composer's frame counter. */
+    private fun detectLogoFormat(f: File) {
+        val now = System.currentTimeMillis()
+        if (now - logoCheckAt < 250) return
+        logoCheckAt = now
+        val page16 = w.toLong() * h * 2
+        val from = page16 + 16
+        val to = page16 * 2
+        if (f.length() < to) return
+        val sum = runCatching {
+            RandomAccessFile(f, "r").use { r ->
+                r.seek(from)
+                val chunk = ByteArray(65536)
+                var left = (to - from).toInt()
+                var hh = 7L
+                while (left > 0) {
+                    val n = r.read(chunk, 0, minOf(left, chunk.size))
+                    if (n <= 0) break
+                    for (i in 0 until n) hh = 31 * hh + chunk[i]
+                    left -= n
+                }
+                hh
+            }
+        }.getOrNull() ?: return
+        if (logoBase == -1L) { logoBase = sum; return }
+        if (sum != logoBase) {
+            if (!autoPages) pages = 2
+            format = 2
+            android.util.Log.d("aemu-screen", "boot logo writes past the first 16-bit page: showing fb0 as BGRA_8888")
         }
     }
 
@@ -311,8 +363,8 @@ class GuestScreen(ctx: Context, val w: Int, val h: Int) : View(ctx) {
             inp.penTouch(sample(-1), button)
             return true
         }
-        if (inp.mouseKeyboardEnabled) {
-            // mouse and keyboard: the guest has no touch screen, this view is its touchpad
+        if (inp.mouseEnabled) {
+            // mouse: the guest has no touch screen, this view is its touchpad
             val liftedIndex = if (act == MotionEvent.ACTION_POINTER_UP) e.actionIndex else -1
             val over = act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL
             val contacts = ArrayList<app.aemu.core.TouchpadProtocol.Contact>(e.pointerCount)

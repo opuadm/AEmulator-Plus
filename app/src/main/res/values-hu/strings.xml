@@ -585,4 +585,6 @@
     <string name="nav_hide">Android gombok sávjának elrejtése</string>
     <string name="vs_gl_trace">GL-hívások naplózása (hibabejelentésekhez)</string>
     <string name="vs_gl_trace_sub">A memóriában tartja a GPU-híd utolsó 16 000 hívását a GL-hibával és minden rajzolás állapotával, és gl-trace.txt néven hozzáadja a naplóexport-hoz. Kicsit lassítja a rajzolást, ezért általában hagyd kikapcsolva. Nyisd meg a rosszul rajzolódó képernyőt, majd exportáld a naplókat. A következő indításkor lép életbe.</string>
+    <string name="vs_folder_share">Mappamegosztás</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

@@ -4776,17 +4776,37 @@ class TreeFixer(
                     rc.isFile && rc.name.endsWith(".rc") && runCatching { rc.readText().contains(omxPkg) }.getOrDefault(false)
                 }
             }
+        // Added for AEmulator Plus (2026-11-28): Qualcomm's legacy display stack (MSM8937 and kin) has no program for
+        // vendor.display.config@1.x::IDisplayConfig: its hwcomposer.<board>.so registers it from inside composer@2.1-service. The engine
+        // puts its own hwcomposer.default.so in that slot and sets the board's module aside (system/.aemu-parked/...hwcomposer.msm8937.so),
+        // so nothing registers the interface any more, but the vendor manifest still declares it. Qualcomm's SurfaceFlinger asks for it in
+        // its start-up and libhidlbase's getService retries for as long as the manifest declares it ("Trying again for
+        // vendor.display.config@1.7::IDisplayConfig/default", "Waited one second for ..." every second): SurfaceFlinger never publishes,
+        // system_server's main thread blocks in SurfaceControl.nativeGetPhysicalDisplayIds, the watchdog kills it and zygote exits with 137.
+        // Judged on its own, like the Codec2/omx entries: declared, the board's hwcomposer module is aside, no program of the package or
+        // of Qualcomm's own composer service is in the tree and no rc file names the package. Undeclared, the client gets null at once.
+        val dispCfgPkg = "vendor.display.config"
+        val dispCfgDead = dispCfgPkg !in served &&
+            parkedNames.any { it.startsWith("hwcomposer.") && it.endsWith(".so") } &&
+            present.none { it.startsWith("$dispCfgPkg@") || it.startsWith("$dispCfgPkg-") || it.startsWith("$dispCfgPkg.") ||
+                it.startsWith("vendor.qti.hardware.display.composer") } &&
+            rcDirs.none { d ->
+                File(root, d).listFiles().orEmpty().any { rc ->
+                    rc.isFile && rc.name.endsWith(".rc") && runCatching { rc.readText().contains(dispCfgPkg) }.getOrDefault(false)
+                }
+            }
         val moduleParked = parkedModuleHalPackages(present)
         // Added 2026-11-07: the board's USB gadget HAL that parkUsbGadgetHal() set aside (its rc may be aside too: no rc evidence above)
         val gadgetParked = kernel.treble &&
             present.none { n -> USB_GADGET_PREFIXES.any { n.startsWith(it) } } &&
             parkedNames.any { n -> USB_GADGET_PREFIXES.any { n.startsWith(it) } }
-        if (missing.isEmpty() && !c2Parked && !usbParked && !gadgetParked && !omxDead && moduleParked.isEmpty()) return
+        if (missing.isEmpty() && !c2Parked && !usbParked && !gadgetParked && !omxDead && !dispCfgDead && moduleParked.isEmpty()) return
         // (a board's services are not all named "<package>@<version>-service": the AIDL ones are "<package>-service...",
         // "<package>.service.<vendor>" or "<package>-V1-...", and a package with such a program in the tree is not dead)
         val dead = missing.keys.filter { pkg -> pkg !in served && present.none { it.startsWith("$pkg@") || it.startsWith("$pkg-") || it.startsWith("$pkg.") } }.toSet()
         var deadAll = if (c2Parked) dead + "android.hardware.media.c2" else dead
         if (omxDead) deadAll = deadAll + omxPkg
+        if (dispCfgDead) deadAll = deadAll + dispCfgPkg
         if (usbParked) deadAll = deadAll + setOf("android.hardware.usb", "android.hardware.usb.gadget")
         if (gadgetParked) deadAll = deadAll + "android.hardware.usb.gadget"
         deadAll = deadAll + moduleParked
@@ -4794,7 +4814,8 @@ class TreeFixer(
         val hal = Regex("[ \\t]*<hal\\b[^>]*>.*?</hal>[ \\t]*\\r?\\n?", RegexOption.DOT_MATCHES_ALL)
         val name = Regex("<name>\\s*([^<\\s]+)\\s*</name>")
         val seen = HashSet<String>()
-        val files = listOf("vendor/etc/vintf/manifest.xml", "vendor/manifest.xml", "system/vendor/manifest.xml", "system/vendor/etc/vintf/manifest.xml")
+        val files = listOf("vendor/etc/vintf/manifest.xml", "vendor/manifest.xml", "system/vendor/manifest.xml", "system/vendor/etc/vintf/manifest.xml",
+            "odm/etc/vintf/manifest.xml", "system/odm/etc/vintf/manifest.xml")
             .map { File(root, it) } +
             listOf("vendor/etc/vintf/manifest", "system/vendor/etc/vintf/manifest").flatMap { d ->
                 File(root, d).listFiles()?.filter { it.name.endsWith(".xml") }.orEmpty()
@@ -5123,8 +5144,8 @@ class TreeFixer(
             })
         // Added for AEmulator Plus (2026-11-26): the libui of this firmware sizes its framebuffer FIFO from fb0's numFramebuffers (HTC Gingerbread),
         // which the AOSP-layout gralloc never fills in: libaemushim's hw_get_module puts GrallocProbe.FB_BUFFERS there (GuestRunner sets AEMU_FB_BUFFERS)
-        if (img.arch == GuestArch.ARM && runCatching { GrallocProbe.libuiTakesFbCount(File(root, "system/lib/libui.so").readBytes()) }.getOrDefault(false))
-            log("gralloc: this libui takes its framebuffer count from fb0 (mNumBuffers), libaemushim supplies ${GrallocProbe.FB_BUFFERS} when the gralloc leaves it 0")
+        if (img.arch == GuestArch.ARM && GrallocProbe.fbCountWanted(runCatching { File(root, "system/lib/libui.so").readBytes() }.getOrNull(), img.api))
+            log("gralloc: this libui may take its framebuffer count from fb0 (mNumBuffers; always assumed for API ${GrallocProbe.FB_COUNT_API}), libaemushim supplies ${GrallocProbe.FB_BUFFERS} when the gralloc leaves it 0")
         val x86SinglePageGralloc = singlePageDeadlock && img.arch == GuestArch.X86 && engine == Engine.KK &&
             !GuestPreload.isGlibcFirmware(root) && EngineAssets.exists(ctx, "engines/${Engine.KK.id}${img.arch.assetSuffix}/gralloc.default.so")
         // 2026-11-21: MediaTek Gingerbread (TCT / Alcatel ONE TOUCH 4007D, 2.3.6, mt6575) hangs the way Eclair does: logcat shows
@@ -5392,9 +5413,12 @@ class TreeFixer(
         // Only for the HAL_* interface of 2.3 (API 9-10): the stub exports nothing else. Samsung's 2.1/2.2 (and 2.3 with
         // libseccameraadaptor) link libcameraservice against the C symbol openCameraHardware, which the stub lacks, so
         // mediaserver dies at link time ("cannot locate 'openCameraHardware'") — those keep their own libcamera.so.
+        // The bare C symbol only: a dynamic-symbol entry is NUL-separated, so "\u0000openCameraHardware\u0000" is the 2.1/2.2 function,
+        // while 2.3's "HAL_openCameraHardware" (the interface the stub does export) must not count. A plain contains() matched both
+        // and kept the stub off every 2.3 firmware (Sony LT15i: mediaserver died in HAL_getNumberOfCameras, "Failed to lookup RPC client").
         fun needsLegacyCameraSymbol(): Boolean = listOf("libcameraservice.so", "libseccameraadaptor.so").any { n ->
             val f = File(root, "system/lib/$n")
-            f.isFile && runCatching { String(f.readBytes(), Charsets.ISO_8859_1).contains("openCameraHardware") }.getOrDefault(false)
+            f.isFile && runCatching { String(f.readBytes(), Charsets.ISO_8859_1).contains("\u0000openCameraHardware\u0000") }.getOrDefault(false)
         }
         val stubOk = img.api in 9..10 && !htc && !needsLegacyCameraSymbol()
         // a stub that an earlier build put on a firmware it does not fit: put the stock library back
@@ -5415,6 +5439,12 @@ class TreeFixer(
                 log("camera: the firmware's 2.3 HAL needs the modem, replaced with an empty one (stock kept)")
                 copied++
             }
+        }
+        // say so when a Qualcomm 2.3 HAL that needs the modem is left in place: that is the next mediaserver exit (code 1)
+        if (img.api in 9..10 && !htc && cam.isFile && !parkedCam.exists() && cam.length() > 4096) {
+            val text = runCatching { String(cam.readBytes(), Charsets.ISO_8859_1) }.getOrDefault("")
+            if (listOf("libcald", "liboemcamera", "oncrpc").any { text.contains(it) } && !stubOk)
+                log("camera: libcamera.so needs the modem, but the empty HAL was not installed (legacy openCameraHardware symbol: ${needsLegacyCameraSymbol()})")
         }
         if (copied > 0) log("engine ${engine.id} files updated: $copied")
     }
@@ -7601,6 +7631,14 @@ class TreeFixer(
      * The GNSS HAL is not run (see GuestVm.startService), so its manifest entries (android.hardware.gnss, also the
      * vendor.qti.gnss ones) are removed: a declared HAL that never registers makes system_server wait for it
      * ("Waited one second for android.hardware.gnss.IGnss/default"). The original files are kept once in system/.aemu-vintf-orig.
+     *
+     * Added for AEmulator Plus (2026-11-28): the same for the Context Hub HAL (android.hardware.contexthub, the board's
+     * android.hardware.contexthub-service.qmi, vendor.contexthub-default). It needs the sensor hub / QMI hardware and is not
+     * run, but the firmware's odm manifest declares it, so ContextHubSystemService.onBootPhase(PHASE_SYSTEM_SERVICES_READY)
+     * waits for IContextHub/default on system_server's main thread ("Waited one second for android.hardware.contexthub.
+     * IContextHub/default" over and over), the Watchdog kills system_server after 65 s ("Blocked in handler on main thread
+     * (main)") and zygote follows it with exit code 137 (SIGKILL: zygote kills itself when system_server dies). Without the
+     * declaration the service starts with no hub.
      */
     private fun dropGnssHal() = runCatching {
         val hal = Regex("[ \\t]*<hal\\b[^>]*>.*?</hal>[ \\t]*\\r?\\n?", RegexOption.DOT_MATCHES_ALL)
@@ -7615,18 +7653,19 @@ class TreeFixer(
         for (f in files) {
             if (!f.isFile || !seen.add(runCatching { f.canonicalPath }.getOrDefault(f.path))) continue
             val text = runCatching { f.readText() }.getOrNull() ?: continue
-            if ("gnss" !in text) continue
+            if ("gnss" !in text && "contexthub" !in text) continue
             val removed = ArrayList<String>()
             val out = hal.replace(text) { m ->
                 val n = name.find(m.value)?.groupValues?.get(1)
-                if (n != null && (n == "android.hardware.gnss" || n.contains(".gnss"))) { removed += n; "" } else m.value
+                if (n != null && (n == "android.hardware.gnss" || n.contains(".gnss") ||
+                        n == "android.hardware.contexthub" || n.contains(".contexthub"))) { removed += n; "" } else m.value
             }
             if (removed.isEmpty()) continue
             runCatching {
                 backupOnce(f, File(origDir, f.relativeTo(root).path.replace('/', '#')))
                 f.setWritable(true); f.writeText(out)
-                log("${f.relativeTo(root).path}: GNSS HAL dropped: ${removed.distinct().joinToString()}")
-            }.onFailure { log("${f.name}: GNSS HAL not dropped: ${it.message}") }
+                log("${f.relativeTo(root).path}: GNSS / Context Hub HAL dropped: ${removed.distinct().joinToString()}")
+            }.onFailure { log("${f.name}: GNSS / Context Hub HAL not dropped: ${it.message}") }
         }
     }.onFailure { log("gnss: manifest check failed: ${it.message}") }
 
@@ -7806,24 +7845,24 @@ class TreeFixer(
      * Eclair/Froyo libRS: Allocation::uploadToTexture() aborts (null write, SIGSEGV) when glGenTextures() gives no id, i.e.
      * when no GL context is current yet. The stock Launcher2 (AllAppsView) hits that when its first Surface has no window
      * (setSurface w h 0x0), so the launcher dies on every start and the system relaunches it forever.
-     * [LibRsUploadPatch] makes that path return instead, as later AOSP does. Only Nexus One images older than Android 2.3
-     * (API 9) are considered; their libRS is searched for the assert (whatever the firmware build), and one without it
+     * [LibRsUploadPatch] makes that path return instead, as later AOSP does. Only Android 2.0/2.0.1/2.1 (API 5..7) images
+     * that ship com.android.launcher2 as a system app are considered (the Droid and SDK images use the 2D launcher and
+     * never reach this code); their libRS is searched for the assert (whatever the firmware build), and one without it
      * is left alone and not logged.
      */
     private fun libRsUploadGuard() = runCatching {
-        if (img.api >= 9 || !(img.model.contains("Nexus One", true) || img.name.contains("Nexus One", true))) return@runCatching
+        if (!LibRsUploadPatch.eclairApi(img.api) || !LibRsUploadPatch.hasLauncher2(root)) return@runCatching
         for (dir in listOf("system/lib", "vendor/lib", "system/vendor/lib")) {
             val f = File(root, "$dir/libRS.so")
             if (!f.isFile || isLink(f)) continue
             val d = f.readBytes()
-            when (LibRsUploadPatch.apply(d)) {
-                LibRsUploadPatch.PATCHED -> {
-                    f.setWritable(true, true); f.writeBytes(d)
-                    log("RenderScript: ${f.name} no longer aborts when a texture is uploaded without a GL context")
-                }
-                LibRsUploadPatch.UNEXPECTED -> log("RenderScript: ${f.name} has the texture-upload assert, but not in the code this patch knows, left as is")
-                else -> {}
-            }
+            val guard = LibRsUploadPatch.apply(d)
+            val defer = LibRsDeferPatch.apply(d)
+            if (guard == LibRsUploadPatch.PATCHED || defer == LibRsDeferPatch.PATCHED) { f.setWritable(true, true); f.writeBytes(d) }
+            if (guard == LibRsUploadPatch.PATCHED) log("RenderScript: ${f.name} no longer aborts when a texture is uploaded without a GL context")
+            if (guard == LibRsUploadPatch.UNEXPECTED) log("RenderScript: ${f.name} has the texture-upload assert, but not in the code this patch knows, left as is")
+            if (defer == LibRsDeferPatch.PATCHED) log("RenderScript: ${f.name} defers texture and buffer uploads until the surface exists (Froyo-style)")
+            if (defer == LibRsDeferPatch.UNEXPECTED) log("RenderScript: ${f.name} looks like Eclair's, but not in the code the deferred-upload patch knows, left as is")
         }
     }.onFailure { log("RenderScript: upload guard failed: ${it.message}") }
 

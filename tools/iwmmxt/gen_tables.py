@@ -117,6 +117,12 @@ for sz in 'bh':
 for r in ('', 'r'): spec(f'wavg4{r}', W3, d=4, n=4, m=4)
 for sz in 'bh':
     for z in ('', 'z'): spec(f'wsad{sz}{z}', W3, d=4, n=4, m=4)
+# Added 2026-11-27: iWMMXt2 multiply-accumulate forms (wmia*/wmiaw* are translated, wqmia*/wqmul* only decoded so that the log names them)
+for x in ('bb', 'bt', 'tb', 'tt'):
+    for neg in ('', 'n'):
+        for fam in ('wmia', 'wmiaw', 'wqmia'): spec(f'{fam}{x}{neg}', W3, d=4, n=4, m=4)
+for u in ('m', 'wm'):
+    for r in ('', 'r'): spec(f'wqmul{u}{r}', W3, d=4, n=4, m=4)
 for x in ('', 'ph', 'bb', 'bt', 'tb', 'tt'): spec(f'tmia{x}', 'wr{d}, r{a}, r{b}', d=4, a=4, b=4)
 for sz in 'bhw':
     spec(f'wabs{sz}', 'wr{d}, wr{n}', d=4, n=4); spec(f'wabsdiff{sz}', W3, d=4, n=4, m=4); spec(f'wacc{sz}', 'wr{d}, wr{n}', d=4, n=4)

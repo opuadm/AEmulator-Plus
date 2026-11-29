@@ -40,7 +40,7 @@ enum {
     NR_setresgid = 149, NR_getresgid = 150, NR_setfsuid = 151, NR_setfsgid = 152, NR_getgroups = 158, NR_setgroups = 159,
     NR_seccomp = 277,
     NR_prctl = 167, NR_getpid = 172, NR_getuid = 174, NR_geteuid = 175, NR_getgid = 176, NR_getegid = 177, NR_gettid = 178,
-    NR_socket = 198, NR_socketpair = 199, NR_bind = 200, NR_listen = 201, NR_connect = 203, NR_getsockname = 204, NR_sendto = 206, NR_setsockopt = 208, NR_getsockopt = 209,
+    NR_socket = 198, NR_socketpair = 199, NR_bind = 200, NR_listen = 201, NR_connect = 203, NR_getsockname = 204, NR_getpeername = 205, NR_sendto = 206, NR_setsockopt = 208, NR_getsockopt = 209,
     NR_shutdown = 210, NR_sendmsg = 211, NR_recvmsg = 212, NR_munmap = 215, NR_execve = 221, NR_mmap = 222, NR_mprotect = 226,
     NR_renameat2 = 276, NR_memfd_create = 279, NR_statx = 291, NR_faccessat2 = 439,
 };
@@ -84,6 +84,11 @@ static char g_self[512];        // this program
 static char g_props[512];       // host file behind /dev/__properties__
 static char g_exe[PATH_MAX];    // guest view of the running program
 static int g_uid, g_gid;        // the ids the guest believes it has
+// Added for AEmulator Plus (2026-11-28): the emulated TUN hub's socket (AEMU64_TUND), see tunemu.h. Empty: no emulated TUN.
+#define TUN_SOCK_DECLARED
+static char g_tunsock[108];
+static char g_tunflag[300];      // AEMU64_TUNFLAG: while this host file exists, the guest's connections go through the tunnel (tunemu.h)
+static char g_tunexempt[80];     // AEMU64_TUNEXEMPT: guest uids whose sockets are never captured
 static u32 g_real_uid;
 static char g_qemu[512];        // translator for the firmware's 32-bit programs (AEMU64_QEMU): qemu-arm, or qemu-i386 for an x86 firmware
 static char g_qemu64[512];      // translator for the 64-bit programs of a firmware that is not arm64 (AEMU64_QEMU64): qemu-x86_64
@@ -659,13 +664,16 @@ static long do_exec(const char *path, char *const argv[], char *const envp[]) {
     *a++ = 0;
     e = a;
     for (u64 i = 0; i < ne; i++) if (!env_is_ours(envp[i])) *a++ = envp[i];
-    static char e_root[540], e_props[540], e_binder[140], e_hwbinder[140], e_vndbinder[140], e_id[64], e_f[] = "AEMU64_F=1";
+    static char e_root[540], e_props[540], e_binder[140], e_hwbinder[140], e_vndbinder[140], e_id[64], e_f[] = "AEMU64_F=1", e_tund[140], e_tunflag[330], e_tunex[100];
     memcpy(e_root, "AEMU64_ROOT=", 12); memcpy(e_root + 12, g_root, g_rootlen + 1);
     *a++ = e_root;
     if (g_props[0]) { memcpy(e_props, "AEMU64_PROPS=", 13); memcpy(e_props + 13, g_props, slen(g_props) + 1); *a++ = e_props; }
     if (g_bsock[0]) { memcpy(e_binder, "AEMU64_BINDER=", 14); memcpy(e_binder + 14, g_bsock, slen(g_bsock) + 1); *a++ = e_binder; }
     if (g_hwbsock[0]) { memcpy(e_hwbinder, "AEMU64_HWBINDER=", 16); memcpy(e_hwbinder + 16, g_hwbsock, slen(g_hwbsock) + 1); *a++ = e_hwbinder; }
     if (g_vndbsock[0]) { memcpy(e_vndbinder, "AEMU64_VNDBINDER=", 17); memcpy(e_vndbinder + 17, g_vndbsock, slen(g_vndbsock) + 1); *a++ = e_vndbinder; }
+    if (g_tunsock[0]) { memcpy(e_tund, "AEMU64_TUND=", 12); memcpy(e_tund + 12, g_tunsock, slen(g_tunsock) + 1); *a++ = e_tund; }
+    if (g_tunflag[0]) { memcpy(e_tunflag, "AEMU64_TUNFLAG=", 15); memcpy(e_tunflag + 15, g_tunflag, slen(g_tunflag) + 1); *a++ = e_tunflag; }
+    if (g_tunexempt[0]) { memcpy(e_tunex, "AEMU64_TUNEXEMPT=", 17); memcpy(e_tunex + 17, g_tunexempt, slen(g_tunexempt) + 1); *a++ = e_tunex; }
     char t[24], *s = utoa((u64)g_uid, t + sizeof t); u64 o = 10;
     memcpy(e_id, "AEMU64_ID=", 10); memcpy(e_id + o, s, slen(s)); o += slen(s); e_id[o++] = ',';
     s = utoa((u64)g_gid, t + sizeof t); memcpy(e_id + o, s, slen(s) + 1);
@@ -696,8 +704,8 @@ static long do_exec(const char *path, char *const argv[], char *const envp[]) {
 
 // ---------------------------------------------------------------------------------------------------- traps
 
-// The trap handler runs on whatever stack the guest thread has, including a 16 KB alternate signal stack with
-// the guest's own handler already on it. Path buffers therefore come from this pool, not from the stack.
+// The trap handler runs on a private stack of 128 KB (see on_sigsys), but one trap can nest in another handler's frames and
+// path buffers are PATH_MAX each: they come from this pool, not from the stack.
 #define NPB 48
 static char g_pb[NPB][3 * PATH_MAX];
 static volatile int g_pbbusy[NPB];
@@ -712,6 +720,24 @@ static char *pb_get(void) {
     }
 }
 static void pb_put(char *b) { __atomic_store_n(&g_pbbusy[(b - g_pb[0]) / (3 * PATH_MAX)], 0, __ATOMIC_RELEASE); }
+
+// Added for AEmulator Plus (2026-11-29): the address getsockname()/getpeername() returned, as the guest wrote it
+// (a service's <name>.sock in the run directory is /dev/socket/<name>; any other host path is made a guest path)
+static void sockaddr_to_guest(struct sockaddr_un *sa, u32 *lenp) {
+    u64 l = sa->family == 1 && sa->path[0] ? slen(sa->path) : 0;
+    if (l > 5 && seq(sa->path + l - 5, ".sock")) {
+        u64 b = l - 5; while (b && sa->path[b - 1] != '/') b--;
+        char name[64]; u64 nl = l - 5 - b;
+        if (nl < sizeof name) {
+            memcpy(name, sa->path + b, nl); name[nl] = 0;
+            memcpy(sa->path, "/dev/socket/", 12); memcpy(sa->path + 12, name, nl + 1);
+            *lenp = (u32)(2 + 12 + nl + 1);
+        }
+    } else if (l) {
+        unxl(sa->path);
+        *lenp = (u32)(2 + slen(sa->path) + 1);
+    }
+}
 
 static long unix_addr(long nr, long fd, const struct sockaddr_un *sa, u64 len, char *pb) {
     if (sa && len > 2 && sa->family == 1 && sa->path[0] == '/') {
@@ -908,6 +934,7 @@ static long send_retry(long nr, const long *a0) {
 }
 
 #include "../vmount.h"
+#include "../tunemu.h"          // Added for AEmulator Plus (2026-11-28): emulated /dev/net/tun
 
 static long trap2_base(long nr, long *a, void *uc, char **pbp) {
     int err = 0;
@@ -923,6 +950,7 @@ static long trap2_base(long nr, long *a, void *uc, char **pbp) {
                     return S2(NR_memfd_create, "aemu-ashmem", (a[2] & 02000000) ? 1 : 0);
                 }
                 if (seq(P(1), "/dev/binder") || seq(P(1), "/dev/hwbinder") || seq(P(1), "/dev/vndbinder")) return binder_open(a[2], P(1));
+                if (tun_is_node(P(1))) return tun_open(a[2]);     // Added for AEmulator Plus (2026-11-28): see tunemu.h
                 if (seq(P(1), "/dev/input/aemu-touchpad")) return input_open_at(g_pad, IN_PAD, a[2]);
                 if (seq(P(1), "/dev/input/aemu-keyboard")) return input_open_at(g_kbd, IN_KBD, a[2]);
                 if (seq(P(1), "/dev/input/aemu-spen")) return input_open_at(g_spen, IN_SPEN, a[2]);
@@ -1142,7 +1170,7 @@ static long trap2_base(long nr, long *a, void *uc, char **pbp) {
     }
     case NR_bind: case NR_connect:
         if (is_nl_fd((int)a[0])) return 0;
-        if (nr == NR_connect) { long hr = nh_connect(a[0], (const void *)a[1], (u64)a[2]); if (hr != NH_PASS) return hr; }   // HTTP debugger
+        if (nr == NR_connect) { long hr = g_tunflag[0] ? tun_connect(a[0], (const void *)a[1], (u64)a[2]) : nh_connect(a[0], (const void *)a[1], (u64)a[2]); if (hr != NH_PASS) return hr; }   // HTTP debugger / emulated VPN capture (tunemu.h)
         if (a[1] && *(u16 *)a[1] == 16) {           // a real netlink socket: binding to groups is not for an app
             long r = S3(nr, a[0], a[1], a[2]);
             return r < 0 && nr == NR_bind ? 0 : r;
@@ -1163,23 +1191,12 @@ static long trap2_base(long nr, long *a, void *uc, char **pbp) {
             return 0;
         }
         long r = S3(nr, a[0], a[1], a[2]);
-        if (r == 0 && a[1] && a[2] && *(u32 *)a[2] > 2) {
-            // a service's socket lives in the run directory as <name>.sock; the guest made it as /dev/socket/<name>
-            struct sockaddr_un *sa = (struct sockaddr_un *)a[1];
-            u64 l = sa->family == 1 && sa->path[0] ? slen(sa->path) : 0;
-            if (l > 5 && seq(sa->path + l - 5, ".sock")) {
-                u64 b = l - 5; while (b && sa->path[b - 1] != '/') b--;
-                char name[64]; u64 nl = l - 5 - b;
-                if (nl < sizeof name) {
-                    memcpy(name, sa->path + b, nl); name[nl] = 0;
-                    memcpy(sa->path, "/dev/socket/", 12); memcpy(sa->path + 12, name, nl + 1);
-                    *(u32 *)a[2] = (u32)(2 + 12 + nl + 1);
-                }
-            } else if (l) {
-                unxl(sa->path);
-                *(u32 *)a[2] = (u32)(2 + slen(sa->path) + 1);
-            }
-        }
+        if (r == 0 && a[1] && a[2] && *(u32 *)a[2] > 2) sockaddr_to_guest((struct sockaddr_un *)a[1], (u32 *)a[2]);
+        return r;
+    }
+    case NR_getpeername: {
+        long r = S3(nr, a[0], a[1], a[2]);
+        if (r == 0 && a[1] && a[2] && *(u32 *)a[2] > 2) sockaddr_to_guest((struct sockaddr_un *)a[1], (u32 *)a[2]);
         return r;
     }
     case NR_dup3: {
@@ -1214,6 +1231,7 @@ static long trap2_base(long nr, long *a, void *uc, char **pbp) {
         return -ENOSYS;                                                                        // relative to another directory: not supported
     }
     case NR_ioctl:
+        { long tr; if (g_tunsock[0] && tun_ioctl((int)a[0], (u32)a[1], (u64)a[2], &tr)) return tr; }   // Added for AEmulator Plus (2026-11-28): see tunemu.h
         if (((a[1] >> 8) & 0xff) == ASHMEM_MAGIC) return ashmem_ioctl((int)a[0], (u32)a[1], (u64)a[2]);
         if (((a[1] >> 8) & 0xff) == 'E' && is_input_fd((int)a[0])) return input_ioctl(input_kind((int)a[0]) - 1, (u32)a[1], (u64)a[2]);
         if (((u32)a[1] & 0xffffff00u) == 0x4600) return fb_ioctl((u32)a[1], (u64)a[2]);
@@ -1242,6 +1260,16 @@ static long trap2_base(long nr, long *a, void *uc, char **pbp) {
     case NR_mount: case NR_umount2: case NR_chroot: case NR_capset: case NR_setgroups: case NR_unshare: case 268 /* setns */: return 0;
     case NR_prctl: return 0;                    // only PR_CAPBSET_DROP gets here
     case NR_seccomp: if ((u32)a[0] <= 1) return 0; return S3(nr, a[0], a[1], a[2]);
+    // Added for AEmulator Plus (2026-11-29): system_server's PinnerService mlock()s the WebView APK (and the camera / home
+    // pin lists) and the app's RLIMIT_MEMLOCK on the phone is a few MB at most, so the call ends in ENOMEM (EPERM for
+    // mlockall). PinnerService then hands back a null PinnedFile and SystemImpl.pinWebviewIfRequired dereferences it
+    // ("error preparing webview provider from system server"): WebViewUpdateService never finishes preparing the provider
+    // and apps that touch WebView die with "No WebView installed". Pinning is only a residency hint (the pages are not
+    // evicted); taking the call as done changes nothing for the guest.
+    case 228: case 230: case 284: {
+        long r = sc(nr, a[0], a[1], a[2], 0, 0, 0);
+        return r == -12 /* ENOMEM */ || r == -1 /* EPERM */ ? 0 : r;
+    }
     case NR_timerfd_create: {                   // the *_ALARM clocks need CAP_WAKE_ALARM, vendor clocks (power-off alarm)
         long r = S2(nr, a[0], a[1]);            // do not exist here: the plain clocks tick the same
         if (r < 0) r = S2(nr, a[0] == 9 ? 7 : 0, a[1]);
@@ -1298,6 +1326,7 @@ static long trap2_base(long nr, long *a, void *uc, char **pbp) {
             S5(nr, a[0], 1, a[2] == 33 ? 8 : 7, a[3], a[4]);
             return 0;
         }
+        if (a[1] == 1 && a[2] == 36) tun_note_mark(a[0], (const void *)a[3], (long)a[4]);   // emulated VPN: remember protect() (tunemu.h)
         if (r < 0 && a[1] == 1 && a[2] == 36) return 0;             // SO_MARK (netd tags every app socket): CAP_NET_ADMIN too
         return r;
     }
@@ -1323,7 +1352,7 @@ static long trap2_base(long nr, long *a, void *uc, char **pbp) {
             nl_handle_send((int)a[0], (const void *)a[1], (u64)a[2]);
             return a[2];
         }
-        { long hr = nh_sendto(a); if (hr != NH_PASS) return hr; }   // HTTP debugger: DNS
+        { long hr = g_tunflag[0] ? tun_sendto(a) : nh_sendto(a); if (hr != NH_PASS) return hr; }   // HTTP debugger: DNS / emulated VPN capture
         return send_retry(nr, a);
     }
     case NR_writev:                             // netd's socket queries (sock_diag) write their requests this way
@@ -1334,6 +1363,7 @@ static long trap2_base(long nr, long *a, void *uc, char **pbp) {
             struct msgh *m = (struct msgh *)a[1];
             return m && m->iov ? nl_handle_iov((int)a[0], m->iov, m->iovlen) : 0;
         }
+        if (g_tunflag[0]) { long hr = tun_sendmsg(a); if (hr != NH_PASS) return hr; }   // emulated VPN capture (tunemu.h)
         return send_retry(nr, a);
     }
     case NR_rt_sigaction: {
@@ -1487,11 +1517,76 @@ static void fatal_relay(int sig, void *info, void *uc) {
     if (g_is32) *(u64 *)((char *)uc + 40) &= ~SYSBIT;
 }
 
-static void on_sigsys(int sig, void *info, void *uc) {
+// ---------------------------------------------------------------------------------------------------- handler stacks
+//
+// Added for AEmulator Plus (2026-11-29): the SIGSYS handler used to run on whatever stack the interrupted thread was on.
+// That corrupts any program whose stacks are tiny and movable - Go's goroutine stacks start at 2 KB, and the kernel's
+// signal frame alone (siginfo + ucontext + FP state, ~4.5 KB) is larger than that, never mind the handler's own ~12 KB
+// (BlancVPN's libgojni.so died in runtime.stackpoolalloc with a smashed span list on its first trapped call).
+//
+// The handler is therefore installed with SA_ONSTACK: the kernel puts the frame on the thread's alternate signal stack
+// (bionic gives every thread one, Go makes its own for each of its threads). That stack is only 16 KB, though, and the
+// frame (~4.5 KB) plus the deepest handler path (on_sigsys 1.8 + trap2 3.9 + trap2_base 0.9 + binder_ioctl 0.6 +
+// bwrite_read 3.4 + bsend 1.2 = ~11.9 KB) does not fit in it. So the handler leaves it at once: on_sigsys takes a private
+// stack from the pool below, switches to it, and does the real work there (sigsys_work).
+//
+// While the handler is on the private stack the thread's alternate stack is pointed at that stack too (and put back
+// afterwards). Without that, a signal that arrives meanwhile - Go's SIGURG preemption, a guest fault - would see "not on
+// the alternate stack" and start a new frame at the TOP of the thread's own one, on top of the frame we still have to
+// return through. With it, the kernel sees the thread on its alternate stack and nests the new frame below the current sp.
+// (The kernel refuses to change the alternate stack from on top of it, so the swap is done from the private stack and
+// undone from the original one.)
+#define NR_sigaltstack 132
+#define NSTK 1024                       // threads inside a trapped call at the same time (a blocked binder read holds one)
+#define STK_SIZE (128UL << 10)          // mapped lazily, so only what a thread has touched is ever resident
+#define STK_GUARD 4096UL
+struct kstk { void *sp; int flags; int pad; u64 size; };     // stack_t
+static u64 g_stk[NSTK];                 // mapping of each stack (0 = not made yet); its first page is the guard
+static volatile int g_stkbusy[NSTK];
+static struct kstk g_stkold[NSTK];      // the thread's own alternate stack while the slot is in use
+static volatile int g_stkswapped[NSTK];
+
+extern void on_stack(int sig, void *info, void *uc, long idx, void *top, void (*fn)(int, void *, void *, long));
+
+static long stk_get(void) {
+    for (int round = 0;; round++) {
+        for (int i = 0; i < NSTK; i++) {
+            int z = 0;
+            if (g_stkbusy[i] || !__atomic_compare_exchange_n(&g_stkbusy[i], &z, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) continue;
+            if (!g_stk[i]) {
+                u64 m = (u64)S6(NR_mmap, 0, STK_SIZE, 3, 0x22 | 0x4000 /*PRIVATE|ANONYMOUS|NORESERVE*/, -1, 0);
+                if (m >= (u64)-4095) { __atomic_store_n(&g_stkbusy[i], 0, __ATOMIC_RELEASE); return -1; }
+                S3(NR_mprotect, m, STK_GUARD, 0);
+                g_stk[i] = m;
+            }
+            return i;
+        }
+        if (round > 100) return -1;     // never: all of them in use for a long time; better the old way than a hang
+        S0(NR_sched_yield);
+    }
+}
+
+static void __attribute__((noinline)) sigsys_work(int sig, void *info, void *uc) {
     struct sigctx *c = (struct sigctx *)((char *)uc + 176);
     (void)sig; (void)info;
     if (g_crash) *(u64 *)((char *)uc + 40) &= ~((1UL << 10) | (1UL << 6) | (1UL << 3) | (1UL << 5) | (1UL << 7));
     c->regs[0] = (u64)trap((long)c->regs[8], (long *)c->regs, uc);
+}
+
+// runs on the private stack
+static void __attribute__((noinline)) sigsys_priv(int sig, void *info, void *uc, long idx) {
+    struct kstk mine = { (void *)(g_stk[idx] + STK_GUARD), 0, 0, STK_SIZE - STK_GUARD };
+    g_stkswapped[idx] = S2(NR_sigaltstack, &mine, &g_stkold[idx]) == 0;
+    sigsys_work(sig, info, uc);
+}
+
+// the kernel's entry point: on the thread's alternate stack (or, for a thread that has none, on its own stack)
+static void on_sigsys(int sig, void *info, void *uc) {
+    long i = stk_get();
+    if (i < 0) { sigsys_work(sig, info, uc); return; }
+    on_stack(sig, info, uc, i, (void *)((g_stk[i] + STK_SIZE) & ~15UL), sigsys_priv);
+    if (g_stkswapped[i]) { g_stkold[i].flags &= ~1; S2(NR_sigaltstack, &g_stkold[i], 0); }
+    __atomic_store_n(&g_stkbusy[i], 0, __ATOMIC_RELEASE);
 }
 
 // ---------------------------------------------------------------------------------------------------- filter
@@ -1512,7 +1607,7 @@ static const u8 trapped[] = {
     NR_rt_sigaction, NR_reboot, NR_setregid, NR_setgid, NR_setreuid, NR_setuid, NR_setresuid, NR_getresuid,
     NR_setresgid, NR_getresgid, NR_setfsuid, NR_setfsgid, NR_getgroups, NR_setgroups, NR_getuid, NR_geteuid,
     NR_getgid, NR_getegid, NR_bind, NR_connect, NR_execve, NR_setsockopt, NR_unshare, 268 /* setns */, NR_timerfd_create,
-    NR_close, NR_getsockopt, NR_sendto, NR_sendmsg, NR_getsockname, NR_socket, NR_dup3, NR_writev,
+    NR_close, NR_getsockopt, NR_sendto, NR_sendmsg, NR_getsockname, NR_getpeername, NR_socket, NR_dup3, NR_writev,
 };
 
 enum { L_TRAP = 240, L_ALLOW, L_SIG, L_MMAP, L_NR, L_PRCTL, L_N };
@@ -1543,6 +1638,10 @@ static void install_filter(void) {
     f[n++] = JEQ(NR_rt_sigprocmask, L_SIG, 0);
     f[n++] = JEQ(NR_prctl, L_PRCTL, 0);
     f[n++] = JEQ(NR_seccomp, L_TRAP, 0);
+    // Added for AEmulator Plus (2026-11-29): mlock/mlock2/mlockall, see the case 228 handler
+    f[n++] = JEQ(228 /* mlock */, L_TRAP, 0);
+    f[n++] = JEQ(230 /* mlockall */, L_TRAP, 0);
+    f[n++] = JEQ(284 /* mlock2 */, L_TRAP, 0);
     f[n++] = JEQ(NR_mmap, L_MMAP, L_ALLOW);
     AT(L_PRCTL);                                                // PR_CAPBSET_DROP (24), PR_SET_SECCOMP (22), PR_SET_KEEPCAPS (8), PR_CAP_AMBIENT (47)
     f[n++] = LD(16); f[n++] = JEQ(24, L_TRAP, 0);
@@ -1646,6 +1745,9 @@ void aemu_main(u64 *sp) {
     if ((r = env_get(envp, "AEMU64_BINDER_PROTOCOL"))) g_bproto = (int)atou(r);
     if ((r = env_get(envp, "AEMU64_HWBINDER")) && slen(r) < sizeof g_hwbsock) memcpy(g_hwbsock, r, slen(r) + 1);
     if ((r = env_get(envp, "AEMU64_VNDBINDER")) && slen(r) < sizeof g_vndbsock) memcpy(g_vndbsock, r, slen(r) + 1);
+    if ((r = env_get(envp, "AEMU64_TUND")) && slen(r) < sizeof g_tunsock) memcpy(g_tunsock, r, slen(r) + 1);
+    if ((r = env_get(envp, "AEMU64_TUNFLAG")) && slen(r) < sizeof g_tunflag) memcpy(g_tunflag, r, slen(r) + 1);
+    if ((r = env_get(envp, "AEMU64_TUNEXEMPT")) && slen(r) < sizeof g_tunexempt) memcpy(g_tunexempt, r, slen(r) + 1);
     if ((r = env_get(envp, "AEMU64_ID"))) { g_uid = (int)atou(r); while (*r && *r != ',') r++; if (*r) g_gid = (int)atou(r + 1); }
     long n = S4(NR_readlinkat, AT_FDCWD, "/proc/self/exe", g_self, sizeof g_self - 1);
     if (n <= 0) die("cannot find myself", "");
@@ -1784,7 +1886,7 @@ void aemu_main(u64 *sp) {
     }
 
     // signal handler first, then the filter (once per process tree: it survives exec)
-    struct { void *h; u64 flags; void *restorer; u64 mask; } sa = { (void *)on_sigsys, 4 /*SA_SIGINFO*/ | 0x40000000 /*SA_NODEFER*/, 0, 0 };
+    struct { void *h; u64 flags; void *restorer; u64 mask; } sa = { (void *)on_sigsys, 4 /*SA_SIGINFO*/ | 0x40000000 /*SA_NODEFER*/ | 0x08000000 /*SA_ONSTACK*/, 0, 0 };
     if (S4(NR_rt_sigaction, SIGSYS, &sa, 0, 8) < 0) die("sigaction", "");
     u64 unblock = SYSBIT; S4(NR_rt_sigprocmask, 1, &unblock, 0, 8);
     {

@@ -426,9 +426,17 @@ fun Library(model: LibraryModel) {
                     // Modified for AEmulator Plus (2026-11-04): the list could be pulled down past its first row, away from
                     // the top bar, and the stretch of the platform overscroll left a black screen behind it. No overscroll
                     // effect here, and the list is clipped to its own area; the top bar still collapses and expands with it.
+                    // A hard throw used to carry the list far further than the finger meant: the fling is bounded in speed and distance.
+                    val density = LocalDensity.current
+                    val platformFling = androidx.compose.foundation.gestures.ScrollableDefaults.flingBehavior()
+                    val fling = remember(platformFling, listState, density) {
+                        BoundedFling(platformFling, maxVelocity = with(density) { 5000.dp.toPx() },
+                            maxDistance = { listState.layoutInfo.viewportSize.height * 3f })
+                    }
                     androidx.compose.runtime.CompositionLocalProvider(androidx.compose.foundation.LocalOverscrollFactory provides null) {
                     LazyColumn(
                         state = listState,
+                        flingBehavior = fling,
                         modifier = Modifier.fillMaxSize().clipToBounds()
                             .libraryDragGesture(controller) { haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 120.dp),

@@ -584,4 +584,6 @@
     <string name="nav_hide">Skjul Androids knapbjælke</string>
     <string name="vs_gl_trace">Log GL-kald (til fejlrapporter)</string>
     <string name="vs_gl_trace_sub">Holder de seneste 16.000 kald til GPU-broen med GL-fejlen og tilstanden for hver tegning i hukommelsen og tilføjer dem til log-eksporten som gl-trace.txt. Sænker tegningen lidt, så lad den normalt være slået fra. Åbn den skærm, der tegnes forkert, og eksportér derefter logfilerne. Gælder ved næste start.</string>
+    <string name="vs_folder_share">Mappedeling</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

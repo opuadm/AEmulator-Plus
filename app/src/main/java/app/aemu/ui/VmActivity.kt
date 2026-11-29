@@ -28,6 +28,8 @@ import app.aemu.core.SmsStore
 import app.aemu.core.LegacyFirmware
 import app.aemu.core.LegacyKeys
 import app.aemu.core.VirtualKeyboardLayout
+import app.aemu.core.PadGroup
+import app.aemu.core.SkinAction
 import app.aemu.core.AlertType
 import app.aemu.core.WirelessAlert
 import app.aemu.core.NavButton
@@ -53,6 +55,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.InstallMobile
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Thermostat
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ContentPaste
@@ -282,6 +285,8 @@ open class VmActivity : ComponentActivity() {
     private var skinSize: Pair<Int, Int>? = null
     /** where the skin, its screen and its keys are right now; null = no skin shown (none, or sideways) */
     private var skinLayout by mutableStateOf<app.aemu.core.DeviceSkin.Layout?>(null)
+    /** which display mode of the skin shows: 0 = its first look, 1 = its second (see [VmTheme.skinAlt]); always 0 for a skin with one look */
+    private var skinMode by mutableStateOf(0)
     private var updateGuestLayout: (() -> Unit)? = null
     /** Guest screen placed by the person (corner dragging), as fractions of the free area; null = automatic fit */
     private var userFrac by mutableStateOf<app.aemu.core.DisplayGeometry.Frac?>(null)
@@ -323,13 +328,12 @@ open class VmActivity : ComponentActivity() {
         val point = android.graphics.Point()
         windowManager.defaultDisplay.getRealSize(point)
         val natural = DisplayGeometry.natural(point.x, point.y, windowManager.defaultDisplay.rotation)
-        // Tablets may rotate the host container without rotating/resizing the guest framebuffer.
-        // Phones retain the fixed natural window. Guest Android owns its display orientation.
+        // The whole window (tab bar, guest screen, navigation bar, floating pads) follows the host's rotation, on a phone as on a
+        // tablet, without rotating or resizing the guest framebuffer: Guest Android owns its display orientation. UNSPECIFIED
+        // keeps the system's auto-rotate lock in charge (locked: the window stays in the orientation the host is locked to).
         tablet = app.aemu.core.HostDisplayPolicy.rotateWindow(resources.configuration.smallestScreenWidthDp)
         // the translucent window of a split takes the orientation of the window beneath it (and must not ask for one: API 26/27 throw)
-        if (!overlayVariant) requestedOrientation = if (tablet) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            else if (natural.first > natural.second)
-            android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        if (!overlayVariant) requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         if (overlayVariant) window.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL)
         windowTurns = windowManager.defaultDisplay.rotation
         hostUi = app.aemu.AppPrefs.hostUiOptions(this)
@@ -493,13 +497,14 @@ open class VmActivity : ComponentActivity() {
             if (root.width <= 0 || root.height <= 0) return@layout
             val aw = root.width - root.paddingLeft - root.paddingRight
             val ah = root.height - root.paddingTop - root.paddingBottom
-            val skin = vmTheme.skinScreen.takeIf { vmTheme.isSkin }
+            val look = vmTheme.inMode(skinMode)
+            val skin = look.skinScreen.takeIf { look.isSkin }
             val skinPic = skinSize
             val fv = frameView
             // a device skin is a portrait phone with its bar (if any) at the bottom
             if (skin != null && skinPic != null && fv != null && controlsTurns == 0 && aw <= ah) {
                 val l = app.aemu.core.DeviceSkin.layout(aw, (ah - controlsHeightPx).coerceAtLeast(1), skinPic.first, skinPic.second,
-                    skin, vmTheme.skinKeys, gw, gh, led = vmTheme.skinLed ?: app.aemu.core.SkinPoint.aboveScreen(skin))
+                    skin, look.skinKeys, gw, gh, led = look.skinLed ?: app.aemu.core.SkinPoint.aboveScreen(skin))
                 fun place(v: View, b: app.aemu.core.DeviceSkin.Box) {
                     val p = v.layoutParams as FrameLayout.LayoutParams
                     if (p.width != b.width || p.height != b.height || p.leftMargin != b.left || p.topMargin != b.top || p.gravity != (Gravity.LEFT or Gravity.TOP)) {
@@ -648,7 +653,10 @@ open class VmActivity : ComponentActivity() {
         super.onConfigurationChanged(config)
         windowTurns = windowManager.defaultDisplay.rotation
         heldNavKeys.releaseAll()
+        // a screen rectangle the person dragged out is kept per orientation: fractions of a portrait area do not suit a landscape one
+        if (::vm.isInitialized) userFrac = loadScreenFrac(vm.img.id)
         applyPane(panePos) // the halves follow the screen's new shape
+        updateGuestLayout?.invoke()
     }
 
     private fun rotateScreen() {
@@ -876,7 +884,7 @@ open class VmActivity : ComponentActivity() {
         }
     }
 
-    private enum class Dlg { NONE, SMS, CALL, WEA, BATTERY, ADB, SHELL, ACTIVITIES, DEVICE, THERMAL, NETDEBUG }
+    private enum class Dlg { NONE, SMS, CALL, WEA, BATTERY, ADB, SHELL, ACTIVITIES, DEVICE, THERMAL, NETDEBUG, INSTALL_APP }
 
     // position of the floating menu button; only lasts until the emulator is started again (see resetMenuOffset)
     private var menuOffset by mutableStateOf(Offset.Zero)
@@ -970,8 +978,12 @@ open class VmActivity : ComponentActivity() {
         if (on) { updateGuestLayout?.invoke(); toast(getString(R.string.vi_resize_hint)) }
     }
 
+    /** The key of the saved screen rectangle: one per window orientation (portrait keeps the plain id, so saved ones stay valid). */
+    private fun screenFracKey(id: String) =
+        if (resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) "$id#land" else id
+
     private fun loadScreenFrac(id: String): app.aemu.core.DisplayGeometry.Frac? = runCatching {
-        val v = getSharedPreferences("vm_screen_rect", MODE_PRIVATE).getString(id, null)?.split(',')?.map { it.toFloat() }
+        val v = getSharedPreferences("vm_screen_rect", MODE_PRIVATE).getString(screenFracKey(id), null)?.split(',')?.map { it.toFloat() }
         if (v != null && v.size == 4 && v.all { it.isFinite() } && v[2] > 0f && v[3] > 0f)
             app.aemu.core.DisplayGeometry.Frac(v[0], v[1], v[2], v[3]) else null
     }.getOrNull()
@@ -979,7 +991,7 @@ open class VmActivity : ComponentActivity() {
     private fun saveScreenFrac(id: String) {
         val f = userFrac
         getSharedPreferences("vm_screen_rect", MODE_PRIVATE).edit().apply {
-            if (f == null) remove(id) else putString(id, "${f.left},${f.top},${f.width},${f.height}")
+            if (f == null) remove(screenFracKey(id)) else putString(screenFracKey(id), "${f.left},${f.top},${f.width},${f.height}")
         }.apply()
     }
 
@@ -1036,6 +1048,14 @@ open class VmActivity : ComponentActivity() {
         }
     }
 
+    /** Switches the skin to its other display mode (a key zone "mode" of the skin does this). */
+    private fun switchSkinMode() {
+        if (vmTheme.skinAlt == null) return
+        heldNavKeys.releaseAll()
+        skinMode = 1 - skinMode
+        applyVmTheme()
+    }
+
     /** Reads the selected VM theme: the bar follows [vmTheme]; the frame (colour or picture) and screen corners are set here. */
     private fun applyVmTheme() {
         // the machine's own skin, else the one chosen in the app settings; read from the store so a choice made while it runs is seen on resume
@@ -1044,10 +1064,13 @@ open class VmActivity : ComponentActivity() {
             ?: if (::vm.isInitialized) vm.settings else VmHost.vm?.img?.settings
         val t = runCatching { app.aemu.core.VmThemes.forVm(this, themeSettings) }.getOrDefault(app.aemu.core.VmThemes.BUILT_IN[1])
         vmTheme = t
+        if (t.skinAlt == null) skinMode = 0
+        // what the skin wears now: its first look, or its second display mode
+        val look = t.inMode(skinMode)
         val root = vmRoot ?: return
         root.setBackgroundColor(t.frameColor)
         frameView?.let { fv ->
-            val bmp = app.aemu.core.VmThemes.imageFile(this, t)?.let { f ->
+            val bmp = app.aemu.core.VmThemes.imageFile(this, look)?.let { f ->
                 runCatching {
                     // decoded no larger than about twice the screen: a phone photo would otherwise take tens of MB
                     val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -1060,13 +1083,13 @@ open class VmActivity : ComponentActivity() {
             }
             fv.setImageBitmap(bmp)
             fv.visibility = if (bmp != null) View.VISIBLE else View.GONE
-            fv.scaleType = if (t.isSkin) android.widget.ImageView.ScaleType.FIT_XY else android.widget.ImageView.ScaleType.CENTER_CROP
-            skinSize = if (t.isSkin && bmp != null) bmp.width to bmp.height else null
+            fv.scaleType = if (look.isSkin) android.widget.ImageView.ScaleType.FIT_XY else android.widget.ImageView.ScaleType.CENTER_CROP
+            skinSize = if (look.isSkin && bmp != null) bmp.width to bmp.height else null
             root.post { updateGuestLayout?.invoke() }
         }
         cutoutView?.let { cv ->
-            cv.cutout = if (t.isSkin) t.skinCutout else app.aemu.core.SkinCutout.NONE
-            val pic = if (!t.isSkin) null else app.aemu.core.VmThemes.overlayFile(this, t)?.let { f ->
+            cv.cutout = if (look.isSkin) look.skinCutout else app.aemu.core.SkinCutout.NONE
+            val pic = if (!look.isSkin) null else app.aemu.core.VmThemes.overlayFile(this, look)?.let { f ->
                 runCatching {
                     val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     android.graphics.BitmapFactory.decodeFile(f.path, o)
@@ -1076,7 +1099,7 @@ open class VmActivity : ComponentActivity() {
                 }.getOrNull()
             }
             cv.picture = pic
-            cutoutWanted = t.isSkin && (t.skinCutout != app.aemu.core.SkinCutout.NONE || pic != null)
+            cutoutWanted = look.isSkin && (look.skinCutout != app.aemu.core.SkinCutout.NONE || pic != null)
             if (!cutoutWanted) cv.visibility = View.GONE
         }
         if (::box.isInitialized) {
@@ -1238,20 +1261,22 @@ open class VmActivity : ComponentActivity() {
         thread { shellSession().send(line) }
     }
 
-    // APK picked on the host: copied into the shared card folder, then installed by the guest's package manager
-    // (Modified for AEmulator Plus: the file comes from the built-in file browser, see rememberFilePicker in the overlay)
+    // APK, XAPK, APKS or APKM picked on the host: staged in the shared card folder, then installed by the guest's package
+    // manager (Modified for AEmulator Plus: bundles and split APKs, see ApkInstaller; the file comes from the built-in file
+    // browser, see rememberFilePicker in the overlay)
     private fun installApk(uri: android.net.Uri) {
-        val dir = app.aemu.core.Sdcard.hostDir(vm.paths)
-        if (dir == null) { toast(getString(R.string.m_failed)); return }
         toast(getString(R.string.m_install_apk_start))
+        thread { toast(app.aemu.core.ApkInstaller(this, vm).installUri(uri) { toast(it) }) }
+    }
+
+    // An app from the phone's own list: its base APK and the config splits that fit the guest (guests from Android 5.0) are
+    // staged in the shared card and installed in one session by the guest's package manager, see ApkInstaller
+    private fun installHostApp(hostApp: HostApp) {
+        toast(getString(R.string.m_install_app_start, hostApp.label))
         thread {
-            val ok = runCatching {
-                contentResolver.openInputStream(uri)!!.use { i -> java.io.File(dir, "aemu-install.apk").outputStream().use { o -> i.copyTo(o) } }
-            }.isSuccess
-            if (!ok) { toast(getString(R.string.m_failed)); return@thread }
-            val out = runCatching { vm.guestShell("pm install " + vm.pmInstallFlags + " " + vm.img.sdcardPath.trimEnd('/') + "/aemu-install.apk", 300_000) }.getOrElse { it.toString() }
-            runCatching { app.aemu.core.TreeFixer(this@VmActivity, vm.paths, vm.img, vm::log).seedOwners() }
-            toast(out.trim().lines().lastOrNull { it.isNotBlank() }?.take(200) ?: getString(R.string.m_failed))
+            val files = hostAppApkFiles(this, hostApp.packageName, withSplits = vm.img.api >= 21)
+            if (files.isEmpty()) { toast(getString(R.string.m_install_app_no_apk)); return@thread }
+            toast(app.aemu.core.ApkInstaller(this, vm).installHostApp(files, hostApp.label))
         }
     }
 
@@ -1645,11 +1670,25 @@ open class VmActivity : ComponentActivity() {
         // Samsung 2.x boot animation: playlogos1 writes straight into fb0, which the GL-surface mode never shows
         LaunchedEffect(vm) {
             var onFb = false
+            var savedFormat = guest.format
+            var savedPages = guest.pages
             while (true) {
                 val want = vm.legacyLogoRunning()
                 if (want != onFb && (guest.passthrough || onFb)) {
                     onFb = want
-                    if (want) { if (!guest.autoPages) guest.pages = 2; guest.format = vm.logoFormat }
+                    if (want) {
+                        // the logo paints into the 16-bit single-page fb0 the guest was told about (see GuestVm.logoFormat); remember what
+                        // the screen used before so the composer's frames are read the way they were once the logo is gone
+                        savedFormat = guest.format; savedPages = guest.pages
+                        val fmt = vm.logoFormat
+                        if (!guest.autoPages) guest.pages = if (fmt == 0) 1 else 2
+                        guest.format = fmt
+                        guest.logoAuto = vm.logoFormatAuto
+                    } else {
+                        guest.logoAuto = false
+                        if (!guest.autoPages) guest.pages = savedPages
+                        guest.format = savedFormat
+                    }
                     guest.passthrough = !want; guest.poke()
                 }
                 // Added for AEmulator Plus (2026-11-19): the screen starts out transparent for the in-app GPU bridge, but with a spoofed
@@ -1679,19 +1718,46 @@ open class VmActivity : ComponentActivity() {
             it != NavButton.RECENTS || vm.img.api >= 11
         }
         val skinKeys = skinLayout?.keys.orEmpty()
-        val showButtons = (vm.settings.showNavBar || vm.recoveryMode) && buttons.isNotEmpty() && (skinKeys.isEmpty() || vm.recoveryMode)
+        // what the skin draws on its picture, in either display mode, while it is shown: those keys replace the bar and the floating windows
+        val skinShown = skinLayout != null
+        val themeKeys = if (skinShown) vmTheme.allKeys().map { it.action } else emptyList()
+        val skinNav = themeKeys.any { it is SkinAction.Nav }
+        val skinKbd = themeKeys.any { it is SkinAction.Pad && it.group == PadGroup.KEYBOARD }
+        val skinKeypad = themeKeys.any { it is SkinAction.Pad && it.group == PadGroup.KEYPAD }
+        val skinGamepad = themeKeys.any { it is SkinAction.Pad && it.group == PadGroup.GAMEPAD }
+        val skinSpen = themeKeys.any { it is SkinAction.SPen || it is SkinAction.SPenButton }
+        val showButtons = (vm.settings.showNavBar || vm.recoveryMode) && buttons.isNotEmpty() && (!skinNav || vm.recoveryMode)
         // "Go to recovery" (leave the stock recovery's "No command" screen): only in a stock recovery, whatever the settings
         val stockRecovery = remember(vm.recoveryMode) { vm.recoveryMode && app.aemu.core.RecoveryImage.kind(vm.paths) == app.aemu.core.RecoveryImage.Kind.STOCK }
         // Extra input methods (VM settings): the keypad is always available; mouse and keyboard needs the shim engine
         val preOne = LegacyFirmware.isPreRelease(vm.img.release)
         // a pre-1.0 build has no touch screen here: its keyboard is the ordinary key device (event0), not the mouse-and-keyboard nodes
-        val extraKeyboard = (vm.mouseKeyboardActive || preOne) && !vm.recoveryMode
+        val extraKeyboard = (vm.keyboardActive || preOne) && !vm.recoveryMode
         val extraKeypad = vm.settings.keypad && !vm.recoveryMode && !vm.nativeUi && !preOne   // pre-1.0: the keyboard window carries the keypad
         // S-Pen (VM settings > Controls): a button that switches S-Pen mode, the guest's pen digitizer is there from boot
         // (the button needs the digitizer registered at this boot: switching the setting on in a running VM waits for the next boot)
         val extraSpen = vm.spenActive && vm.input.spenEnabled && !vm.recoveryMode
         val extraPlay = vm.xperiaPlayActive && vm.input.xperiaPlayEnabled && !vm.recoveryMode
-        val showStrip = showButtons || stockRecovery || extraKeyboard || extraKeypad || extraSpen || extraPlay
+        // the buttons of the floating windows and of S-Pen: not offered when the skin draws those keys itself
+        val showKeyboardBtn = extraKeyboard && !skinKbd
+        val showKeypadBtn = extraKeypad && !skinKeypad
+        val showSpenBtn = extraSpen && !skinSpen
+        val showPlayBtn = extraPlay && !skinGamepad
+        val showStrip = showButtons || stockRecovery || showKeyboardBtn || showKeypadBtn || showSpenBtn || showPlayBtn
+        var keyboardOpen by remember { mutableStateOf(false) }
+        var keypadOpen by remember { mutableStateOf(false) }
+        LaunchedEffect(showKeyboardBtn) { if (!showKeyboardBtn) keyboardOpen = false }
+        LaunchedEffect(showKeypadBtn) { if (!showKeypadBtn) keypadOpen = false }
+        var spenOn by remember { mutableStateOf(vm.input.spenMode) }
+        LaunchedEffect(extraSpen) { if (!extraSpen) spenOn = false }
+        LaunchedEffect(spenOn, extraSpen) { vm.input.setSpenMode(spenOn && extraSpen) }
+        // Xperia Play: the slider is a switch the guest reads; the gamepad window shows while it is out
+        var sliderOut by remember { mutableStateOf(vm.input.sliderOpen) }
+        LaunchedEffect(extraPlay) { if (!extraPlay) sliderOut = false }
+        LaunchedEffect(sliderOut, extraPlay) { vm.input.setSlider(sliderOut && extraPlay) }
+        // a skin that draws the gamepad: the slider is out exactly while the look that has the gamepad keys shows
+        val gamepadLookShown = skinKeys.any { (a, _) -> a is SkinAction.Pad && a.group == PadGroup.GAMEPAD }
+        LaunchedEffect(skinGamepad, gamepadLookShown, extraPlay) { if (skinGamepad && extraPlay) sliderOut = gamepadLookShown }
         Box(Modifier.fillMaxSize()) {
             if (bootCard) Box(Modifier.fillMaxSize().pointerInput(state) {
                 detectTapGestures {
@@ -1703,7 +1769,26 @@ open class VmActivity : ComponentActivity() {
                 val spot = skinLayout?.led
                 LedIndicator(l, Modifier.align(if (spot != null) Alignment.TopStart else Alignment.TopCenter), spot)
             }
-            if (!showLog) skinLayout?.keys?.forEach { (button, area) -> key(button, area) { SkinKeyZone(button, area) } }
+            if (!showLog) skinKeys.forEach { (action, area) ->
+                key(action.id, area) {
+                    when (action) {
+                        is SkinAction.Nav -> SkinKeyZone(action.button, area)
+                        // a key of the keyboard, keypad or gamepad drawn on the picture: held like a bar key, no window opens
+                        is SkinAction.Pad -> {
+                            val usable = when (action.group) { PadGroup.KEYBOARD -> extraKeyboard; PadGroup.KEYPAD -> extraKeypad; PadGroup.GAMEPAD -> extraPlay }
+                            if (usable) SkinTouchZone(action.id, area, onDown = {
+                                if (action.group == PadGroup.KEYBOARD) vm.input.typeKey(action.code, true) else vm.input.key(action.code, true)
+                            }, onUp = {
+                                if (action.group == PadGroup.KEYBOARD) vm.input.typeKey(action.code, false) else vm.input.key(action.code, false)
+                            })
+                        }
+                        SkinAction.SPen -> if (extraSpen) SkinTouchZone(action.id, area, onDown = { spenOn = !spenOn })
+                        SkinAction.SPenButton -> if (extraSpen) SkinTouchZone(action.id, area, onDown = { vm.input.penButtonClick() })
+                        SkinAction.Mode -> if (vmTheme.skinAlt != null) SkinTouchZone(action.id, area, onDown = { switchSkinMode() })
+                    }
+                    Unit
+                }
+            }
             if (romNote.isNotBlank() && !vm.recoveryMode && !vm.lowPowerBoot && !showLog && !menu) {
                 Surface(shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.95f),
@@ -1820,6 +1905,8 @@ open class VmActivity : ComponentActivity() {
                         enabled = running, onClick = { menu = false; dialog = Dlg.BATTERY })   // all APIs: <17 uses the sysfs nodes + a uevent (2.3+), before 2.3 only at the next start
                     DropdownMenuItem(text = { Text(stringResource(R.string.m_install_apk)) }, leadingIcon = { Icon(Icons.Rounded.InstallMobile, null) },
                         enabled = running, onClick = { menu = false; apkPicker.launch() })
+                    DropdownMenuItem(text = { Text(stringResource(R.string.m_install_app)) }, leadingIcon = { Icon(Icons.Rounded.PhoneAndroid, null) },
+                        enabled = running, onClick = { menu = false; dialog = Dlg.INSTALL_APP })
                     DropdownMenuItem(text = { Text(stringResource(R.string.m_device)) }, leadingIcon = { Icon(Icons.Rounded.Tune, null) },
                         enabled = running && vm.img.api >= 17, onClick = { menu = false; dialog = Dlg.DEVICE })
                     DropdownMenuItem(text = { Text(stringResource(R.string.thermal_menu)) }, leadingIcon = { Icon(Icons.Rounded.Thermostat, null) },
@@ -1882,20 +1969,13 @@ open class VmActivity : ComponentActivity() {
                 Dlg.DEVICE -> DeviceDialog { dialog = Dlg.NONE }
                 Dlg.THERMAL -> ThermalDialog(vm.img) { dialog = Dlg.NONE }
                 Dlg.NETDEBUG -> NetDebugDialog(vm.netDebug, vm.img.id) { dialog = Dlg.NONE }
+                Dlg.INSTALL_APP -> InstalledAppsDialog({ dialog = Dlg.NONE }) { hostApp ->
+                    dialog = Dlg.NONE
+                    installHostApp(hostApp)
+                }
                 Dlg.NONE -> {}
             }
 
-            var keyboardOpen by remember { mutableStateOf(false) }
-            var keypadOpen by remember { mutableStateOf(false) }
-            LaunchedEffect(extraKeyboard) { if (!extraKeyboard) keyboardOpen = false }
-            LaunchedEffect(extraKeypad) { if (!extraKeypad) keypadOpen = false }
-            var spenOn by remember { mutableStateOf(vm.input.spenMode) }
-            LaunchedEffect(extraSpen) { if (!extraSpen) spenOn = false }
-            LaunchedEffect(spenOn, extraSpen) { vm.input.setSpenMode(spenOn && extraSpen) }
-            // Xperia Play: the slider is a switch the guest reads; the gamepad window shows while it is out
-            var sliderOut by remember { mutableStateOf(vm.input.sliderOpen) }
-            LaunchedEffect(extraPlay) { if (!extraPlay) sliderOut = false }
-            LaunchedEffect(sliderOut, extraPlay) { vm.input.setSlider(sliderOut && extraPlay) }
             val stripTurns = controlsTurns
             val sideways = stripTurns % 2 != 0
             val stripAlignment = when (DisplayGeometry.edge(stripTurns)) {
@@ -1915,11 +1995,11 @@ open class VmActivity : ComponentActivity() {
             // The keys of the bar: the docked strip draws them full size along its edge, the mini floating bar at 40dp in a row.
             @Composable fun NavKeys(sideways: Boolean, reversed: Boolean, extrasFirst: Boolean, keyRotation: Float, compact: Float) {
                 @Composable fun ExtraButtons() {
-                    if (extraKeyboard) ExtraNavButton(KeyboardIcon, stringResource(R.string.vi_open_keyboard), keyboardOpen, vmTheme, keyRotation, compact) { keyboardOpen = !keyboardOpen }
-                    if (extraKeypad) ExtraNavButton(KeypadIcon, stringResource(R.string.vi_open_keypad), keypadOpen, vmTheme, keyRotation, compact) { keypadOpen = !keypadOpen }
-                    if (extraSpen) ExtraNavButton(SPenIcon, stringResource(R.string.vi_spen_toggle), spenOn, vmTheme, keyRotation, compact) { spenOn = !spenOn }
-                    if (extraPlay) ExtraNavButton(XperiaPlayIcon, stringResource(R.string.vi_xperia_play_toggle), sliderOut, vmTheme, keyRotation, compact) { sliderOut = !sliderOut }
-                    if (extraSpen) ExtraNavButton(SPenButtonIcon, stringResource(R.string.vi_spen_button), false, vmTheme, keyRotation, compact) { vm.input.penButtonClick() }
+                    if (showKeyboardBtn) ExtraNavButton(KeyboardIcon, stringResource(R.string.vi_open_keyboard), keyboardOpen, vmTheme, keyRotation, compact) { keyboardOpen = !keyboardOpen }
+                    if (showKeypadBtn) ExtraNavButton(KeypadIcon, stringResource(R.string.vi_open_keypad), keypadOpen, vmTheme, keyRotation, compact) { keypadOpen = !keypadOpen }
+                    if (showSpenBtn) ExtraNavButton(SPenIcon, stringResource(R.string.vi_spen_toggle), spenOn, vmTheme, keyRotation, compact) { spenOn = !spenOn }
+                    if (showPlayBtn) ExtraNavButton(XperiaPlayIcon, stringResource(R.string.vi_xperia_play_toggle), sliderOut, vmTheme, keyRotation, compact) { sliderOut = !sliderOut }
+                    if (showSpenBtn) ExtraNavButton(SPenButtonIcon, stringResource(R.string.vi_spen_button), false, vmTheme, keyRotation, compact) { vm.input.penButtonClick() }
                 }
                 if (extrasFirst) ExtraButtons()
                 if (stockRecovery && reversed) GoToRecoveryButton(sideways, compact)
@@ -2040,9 +2120,9 @@ open class VmActivity : ComponentActivity() {
 
             // Floating input windows sit above the guest screen and the bar; the empty Box below has no pointer handler
             Box(Modifier.fillMaxSize()) {
-                if (keyboardOpen && extraKeyboard) VirtualKeyboardWindow({ code, down -> vm.input.key(code, down) }, if (preOne) LegacyKeys.rows else VirtualKeyboardLayout.rows) { keyboardOpen = false }
+                if (keyboardOpen && extraKeyboard) VirtualKeyboardWindow({ code, down -> vm.input.typeKey(code, down) }, if (preOne) LegacyKeys.rows else VirtualKeyboardLayout.rows) { keyboardOpen = false }
                 if (keypadOpen && extraKeypad) KeypadWindow({ code, down -> vm.input.key(code, down) }, vm.input.homeCode) { keypadOpen = false }
-                if (sliderOut && extraPlay) XperiaPlayWindow({ code, down -> vm.input.key(code, down) }) { sliderOut = false }
+                if (sliderOut && extraPlay && !skinGamepad) XperiaPlayWindow({ code, down -> vm.input.key(code, down) }) { sliderOut = false }
             }
 
             if (navCollapsed && (showStrip || vm.settings.trackball) && !showLog) Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(8.dp)
@@ -2096,6 +2176,26 @@ open class VmActivity : ComponentActivity() {
                     view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                     heldNavKeys.down(code)
                     try { tryAwaitRelease() } finally { heldNavKeys.up(code) }
+                })
+            })
+    }
+
+    /** A zone of a skin's picture that does something while touched: [onDown] when pressed, [onUp] when let go (or the touch is lost). */
+    @Composable
+    private fun SkinTouchZone(id: String, area: app.aemu.core.DeviceSkin.Box, onDown: () -> Unit, onUp: () -> Unit = {}) {
+        val view = androidx.compose.ui.platform.LocalView.current
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val down = androidx.compose.runtime.rememberUpdatedState(onDown)
+        val up = androidx.compose.runtime.rememberUpdatedState(onUp)
+        Box(Modifier
+            .offset { androidx.compose.ui.unit.IntOffset(area.left, area.top) }
+            .size(with(density) { area.width.toDp() }, with(density) { area.height.toDp() })
+            .semantics { contentDescription = id; role = androidx.compose.ui.semantics.Role.Button }
+            .pointerInput(id) {
+                detectTapGestures(onPress = {
+                    view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                    down.value()
+                    try { tryAwaitRelease() } finally { up.value() }
                 })
             })
     }

@@ -585,4 +585,6 @@
     <string name="nav_hide">Скриване на лентата с бутони на Android</string>
     <string name="vs_gl_trace">Записване на GL извиквания (за доклади за грешки)</string>
     <string name="vs_gl_trace_sub">Пази в паметта последните 16 000 извиквания на GPU моста с GL грешката и състоянието на всяко чертане и ги добавя към експорта на лога като gl-trace.txt. Леко забавя чертането, затова обикновено го дръжте изключено. Отворете екрана, който се чертае грешно, после експортирайте логовете. Прилага се при следващото стартиране.</string>
+    <string name="vs_folder_share">Споделяне на папка</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

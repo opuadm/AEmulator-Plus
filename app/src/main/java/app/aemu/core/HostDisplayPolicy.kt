@@ -1,9 +1,14 @@
 /* AEmulator Sunset addition, 2026-10-03. GPL-3.0. */
 package app.aemu.core
 
-/** Host window policy never transforms the guest framebuffer or its input axes. */
+/**
+ * Host window policy never transforms the guest framebuffer or its input axes. The whole VM window (tab bar, guest screen,
+ * navigation bar, floating pads) follows the host's rotation as one; the guest keeps its own orientation and size.
+ */
 internal object HostDisplayPolicy {
-    fun rotateWindow(smallestWidthDp: Int) = smallestWidthDp >= 600
+    /** Every device follows the host's rotation (phones used to stay locked to their natural orientation). */
+    @Suppress("UNUSED_PARAMETER")
+    fun rotateWindow(smallestWidthDp: Int) = true
     fun controlsTurns(tablet: Boolean, rotateNavbar: Boolean, windowTurns: Int) =
         if (tablet && !rotateNavbar) Math.floorMod(windowTurns, 4) else 0
     fun controlIconRotation(tablet: Boolean, rotateNavbar: Boolean, physicalTurns: Int, windowTurns: Int) =

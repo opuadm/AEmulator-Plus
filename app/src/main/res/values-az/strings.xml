@@ -583,4 +583,6 @@
     <string name="nav_hide">Android düymə zolağını gizlət</string>
     <string name="vs_gl_trace">GL çağırışlarını qeyd et (xəta hesabatları üçün)</string>
     <string name="vs_gl_trace_sub">GPU körpüsünün son 16 000 çağırışını GL xətası və hər çəkimin vəziyyəti ilə yaddaşda saxlayır və jurnal ixracına gl-trace.txt kimi əlavə edir. Çəkimi azca ləngidir, ona görə adətən söndürülmüş saxlayın. Səhv çəkilən ekranı açın, sonra jurnalları ixrac edin. Növbəti işə salınmada qüvvəyə minir.</string>
+    <string name="vs_folder_share">Qovluq paylaşımı</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

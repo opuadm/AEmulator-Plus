@@ -1,6 +1,9 @@
 /* AEmulator Sunset addition, 2026-10-14. GPL-3.0. */
 package app.aemu.core
 
+import java.io.File
+import java.util.zip.ZipFile
+
 /**
  * Eclair/Froyo libRS.so (ARM Thumb-2): Allocation::uploadToTexture() does
  *
@@ -42,6 +45,38 @@ internal object LibRsUploadPatch {
     private const val NOP = 0xbf00
     private const val SYMBOL = "Allocation15uploadToTexture"
     private const val SEARCH = 0x300 // bytes after the site in which the epilogue has to be, without a symbol size
+
+    /** Android 2.0, 2.0.1 and 2.1 (API 5..7): the Eclair libRS, before Froyo's checkDriver()/mUploadDefered. */
+    fun eclairApi(api: Int) = api in 5..7
+
+    /**
+     * Whether the tree ships com.android.launcher2 as a system app: the one launcher that runs RenderScript on a SurfaceView
+     * (Nexus One). The Droid and SDK images of the same API level carry the 2D com.android.launcher, which never reaches
+     * libRS, so they are not touched. A file named Launcher2 is enough; otherwise an APK with "launcher" in its name is
+     * accepted when its binary manifest (UTF-16 string pool) names the package, which covers renamed launchers such as
+     * NDLauncher.apk. data/app is not looked at: the launcher has to be there by default.
+     */
+    fun hasLauncher2(root: File): Boolean {
+        val files = File(root, "system/app").listFiles() ?: return false
+        if (files.any { it.isFile && it.name.contains("launcher2", true) && (it.name.endsWith(".apk") || it.name.endsWith(".odex")) }) return true
+        val needle = "com.android.launcher2".toByteArray(Charsets.UTF_16LE)
+        return files.any { f ->
+            f.isFile && f.name.endsWith(".apk") && f.name.contains("launcher", true) && runCatching {
+                ZipFile(f).use { z ->
+                    val e = z.getEntry("AndroidManifest.xml") ?: return@use false
+                    indexOf(z.getInputStream(e).use { it.readBytes() }, needle) >= 0
+                }
+            }.getOrDefault(false)
+        }
+    }
+
+    private fun indexOf(h: ByteArray, n: ByteArray): Int {
+        outer@ for (i in 0..h.size - n.size) {
+            for (j in n.indices) if (h[i + j] != n[j]) continue@outer
+            return i
+        }
+        return -1
+    }
 
     fun apply(d: ByteArray): Int {
         if (d.size < 0x40 || d[0] != 0x7f.toByte() || d[1] != 'E'.code.toByte() || d[2] != 'L'.code.toByte() ||
