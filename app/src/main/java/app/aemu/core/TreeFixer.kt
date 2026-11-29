@@ -951,7 +951,7 @@ class TreeFixer(
      * same host renderer through /dev/socket/aemu_gl. Without the GPU option, a kernel with no bridge or no 32-bit SwiftShader
      * the files are removed again (libEGL would otherwise find them by scanning).
      */
-    private fun installPure32GpuBridge(haveSwiftShader: Boolean) {
+    private fun install32GpuBridge(haveSwiftShader: Boolean, pure32: Boolean) {
         // (Treble releases, 8.0+, only: 7.x libEGL on an emulated kernel loads the "emulation" name and nothing else, and the
         // way the 64-bit bridge gets in there is not carried over to the 32-bit side untested)
         val want = gpuOn && kernel.gpuBridge64 && kernel.treble && haveSwiftShader && assetSize(OPEN_GL) > 0
@@ -959,8 +959,12 @@ class TreeFixer(
         val emulation = File(root, "${kernel.emulationDir32}/libGLES_emulation.so")
         val emulationWanted = want && kernel.bridgeAsEmulation
         if (!want) {
-            for (f in listOf(bridge, emulation)) if (isLink(f)) Os.remove(f.absolutePath) else if (f.isFile) f.delete()
-            if (gpuOn && kernel.gpuBridge64 && kernel.treble) log("GPU (32-bit firmware): no bridge installed (${if (haveSwiftShader) "bridge asset missing" else "no 32-bit SwiftShader or not the engine's gralloc"}), software rendering")
+            for (f in listOf(bridge, emulation)) {
+                if (pure32 || contains(f, "aemu-gl")) {
+                    if (isLink(f)) Os.remove(f.absolutePath) else if (f.isFile) f.delete()
+                }
+            }
+            if (pure32 && gpuOn && kernel.gpuBridge64 && kernel.treble) log("GPU (32-bit firmware): no bridge installed (${if (haveSwiftShader) "bridge asset missing" else "no 32-bit SwiftShader or not the engine's gralloc"}), software rendering")
             return
         }
         runCatching {
@@ -968,8 +972,37 @@ class TreeFixer(
             installAsset(OPEN_GL, bridge)
             if (emulationWanted) { emulation.parentFile?.mkdirs(); installAsset(OPEN_GL, emulation) }
             else if (isLink(emulation)) Os.remove(emulation.absolutePath) else if (emulation.isFile) emulation.delete()
-            log("GPU (32-bit firmware): bridge in ${bridge.parentFile?.relativeTo(root)?.path}")
-        }.onFailure { log("GPU (32-bit firmware): bridge failed to install: ${it.message}") }
+            log("GPU: 32-bit bridge in ${bridge.parentFile?.relativeTo(root)?.path}")
+        }.onFailure { log("GPU: 32-bit bridge failed to install: ${it.message}") }
+    }
+
+    private fun installHybrid32GpuBridge(files: Map<String, String>) {
+        val graphicsDirs = listOf("vendor/lib/hw", "vendor/lib64/hw")
+        val graphicsStack = graphicsDirs.flatMap { dir ->
+            listOf("$dir/gralloc.default.so", "$dir/android.hardware.graphics.mapper@2.0-impl.so")
+        } + listOf(
+            "vendor/bin/hw/android.hardware.graphics.allocator@2.0-service",
+            "vendor/lib64/hw/android.hardware.graphics.allocator@2.0-impl.so",
+        )
+        val compatible = gpuOn && has32BitSide(root) &&
+            File(root, "${kernel.eglDir}/libGLES_aemu.so").isFile &&
+            File(root, "${kernel.eglDir32}/libEGL_swiftshader.so").isFile &&
+            graphicsStack.all { path ->
+                val installed = File(root, path)
+                val asset = files[path.replace('/', '#')]
+                asset != null && installed.isFile && sameContent(asset, installed)
+            } && graphicsDirs.all { dir ->
+                contains(File(root, "$dir/gralloc.default.so"), "/dev/socket/aemu_gl") &&
+                    File(root, dir).listFiles().orEmpty().none {
+                        it.isFile && ((it.name.startsWith("gralloc.") && it.name != "gralloc.default.so") ||
+                            (it.name.startsWith("android.hardware.graphics.mapper@") &&
+                                it.name != "android.hardware.graphics.mapper@2.0-impl.so"))
+                    }
+            } && File(root, "vendor/bin/hw").listFiles().orEmpty().none {
+                it.isFile && it.name.startsWith("android.hardware.graphics.allocator") &&
+                    it.name != "android.hardware.graphics.allocator@2.0-service"
+            }
+        install32GpuBridge(compatible, pure32 = false)
     }
 
     private fun installNative64() {
@@ -1361,8 +1394,10 @@ class TreeFixer(
             a != null && f.isFile && runCatching { sameContent(a, f) }.getOrDefault(false)
         }
         if (foreign) log("${img.arch.id} firmware: the engine's $skippedElf arm/arm64 files and HAL declarations are not installed; the firmware's own ${img.arch.id} side is used")
-        if (pure32 && !foreign) installPure32GpuBridge(
-            (files.containsKey("system#lib#egl#libEGL_swiftshader.so") || File(root, "${kernel.eglDir32}/libEGL_swiftshader.so").isFile) && engineGralloc32)
+        if (pure32 && !foreign) install32GpuBridge(
+            (files.containsKey("system#lib#egl#libEGL_swiftshader.so") || File(root, "${kernel.eglDir32}/libEGL_swiftshader.so").isFile) && engineGralloc32,
+            pure32 = true
+        )
         // SwiftShader's libEGL finds its GLES libraries by their own names, so the name this release's libEGL asks
         // for is a link to them
         if (kernel.eglName != "swiftshader") listOf(kernel.eglDir, "system/lib/egl").flatMap { File(root, it).listFiles().orEmpty().toList() }.filter { it.name.endsWith("_swiftshader.so") }.forEach { f ->
@@ -1879,10 +1914,6 @@ class TreeFixer(
                 else File(egl32, "libGLES.so").let { if (isLink(it) && Os.readlink(it.absolutePath) == "libGLES_android.so") Os.remove(it.absolutePath) }
             }
         }
-        // Added 2026-11-18: a hybrid 64/32 Treble tree with no 32-bit bridge. Its 64-bit libEGL finds libGLES_aemu.so through
-        // ro.hardware.egl=aemu; the 32-bit one asks the sphal namespace for libEGL_aemu.so, libGLESv1_CM_aemu.so and
-        // libGLESv2_aemu.so first (vendor/lib/egl), so those names are links to the engine's 32-bit SwiftShader there. A 32-bit-only
-        // firmware (installPure32GpuBridge, the links above) and a kernel with its own 32-bit bridge are left alone.
         if (kernel.treble && !foreign && !isPure32Tree(root) && has32BitSide(root) && !(gpuOn && kernel.gpuBridge32 != null)) {
             val dir32 = File(root, kernel.eglDir32)
             for (api in listOf("libEGL", "libGLESv1_CM", "libGLESv2")) {
@@ -1922,6 +1953,7 @@ class TreeFixer(
         useSoftwareGrallocOnPure32()
         useSoftwareGrallocOnX86()
         useEngineComposerOnPure32()
+        if (!pure32 && img.arch == GuestArch.ARM && img.api in 26..32) installHybrid32GpuBridge(files)
         // Android 15-17 without a hwservicemanager: the engine's own one is put in place and the composer stays a hwbinder
         // service; only when that cannot be done (no binary in the engine set) does the composer fall back to passthrough
         if (useEngineHwServiceManager()) restoreComposerHwbinderDeclaration() else useComposerPassthroughWithoutHwServiceManager()

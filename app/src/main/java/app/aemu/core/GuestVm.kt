@@ -843,8 +843,6 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         }
         var glBridge = false
         var glInfo = ""
-        // Added for AEmulator Plus (2026-11-02): a 32-bit-only firmware has no lib64; its bridge is the armv7 build that
-        // TreeFixer.installPure32GpuBridge put next to the 32-bit SwiftShader
         // (VM settings > Record GL calls: the host renderer keeps its recent calls for the log export; set before any start below)
         if (!GlHost.trace(s.gpu && s.glTrace) && s.gpu && s.glTrace) log("GL call recording: not applied, libaemugl.so predates it (rebuild it: sh native/glbridge/build.sh)")
         val pure32Firmware = engine == Engine.N64 && isPure32Tree(paths.root)
