@@ -1694,8 +1694,10 @@ open class VmActivity : ComponentActivity() {
         // null = automatic; true/false = the person minimized or restored it
         var cardOverride by remember { mutableStateOf<Boolean?>(null) }
         LaunchedEffect(state) { if (state == GuestVm.State.RUNNING || state == GuestVm.State.FAILED || state == GuestVm.State.STOPPED) cardOverride = null }
-        val cardMinimized = cardOverride ?: (state == GuestVm.State.BOOTING)
-        val bootCard = state != GuestVm.State.RUNNING && !showLog && (state == GuestVm.State.FAILED || !cardMinimized)
+        val preparing = state == GuestVm.State.PREPARING
+        val booting = state == GuestVm.State.BOOTING
+        val preparationMinimized = preparing && cardOverride == true
+        val bootCard = state != GuestVm.State.RUNNING && !showLog && !preparationMinimized
         // MMI/FTM builds ignore Back/Home/Recents/Menu: unless the user chose buttons, show volume + power
         // Recovery is driven by hardware keys too (and the strip must exist even when the user hid the navbar)
         val navSetting = when {
@@ -1748,11 +1750,6 @@ open class VmActivity : ComponentActivity() {
         val gamepadLookShown = skinKeys.any { (a, _) -> a is SkinAction.Pad && a.group == PadGroup.GAMEPAD }
         LaunchedEffect(skinGamepad, gamepadLookShown, extraPlay) { if (skinGamepad && extraPlay) sliderOut = gamepadLookShown }
         Box(Modifier.fillMaxSize()) {
-            if (bootCard) Box(Modifier.fillMaxSize().pointerInput(state) {
-                detectTapGestures {
-                    if (state == GuestVm.State.PREPARING || state == GuestVm.State.BOOTING) cardOverride = true
-                }
-            })
             led?.takeIf { it.lit && showLed }?.let { l ->
                 // on a device skin the LED sits where the skin puts it; otherwise it stays above the screen, top centre
                 val spot = skinLayout?.led
@@ -1789,24 +1786,30 @@ open class VmActivity : ComponentActivity() {
                     }
                 }
             }
-            // карточка загрузки
-            AnimatedVisibility(
+            if (!booting) AnimatedVisibility(
                 visible = bootCard,
                 enter = fadeIn(), exit = fadeOut(),
                 modifier = Modifier.fillMaxSize(),
-            ) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { BootCard(seconds) } }
+            ) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    BootCard(if (preparing) ({ cardOverride = true }) else null)
+                }
+            }
 
-            // minimized: a small pill, tap it to bring the card back
-            val pillState = state == GuestVm.State.BOOTING || state == GuestVm.State.PREPARING
-            if (pillState && cardMinimized && !showLog && (cardOverride == true || vm.screenUpAt == 0L)) {
-                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
+            if (!showLog && (preparationMinimized || (booting && vm.screenUpAt == 0L))) {
+                val expandPreparation = if (preparationMinimized) Modifier.clickable { cardOverride = false } else Modifier
+
+                Row(
                     modifier = Modifier.align(Alignment.TopStart).displayCutoutPadding().statusBarsPadding().padding(8.dp)
-                        .clip(CircleShape).clickable { cardOverride = false }) {
-                    Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        LoadingIndicator(Modifier.size(24.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.vm_booting_short, seconds.toInt()), style = MaterialTheme.typography.labelMedium)
-                    }
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f))
+                        .then(expandPreparation)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    LoadingIndicator(Modifier.size(24.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.vm_booting_short, seconds.toInt()), style = MaterialTheme.typography.labelMedium)
                 }
             }
 
@@ -2244,9 +2247,13 @@ open class VmActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun BootCard(seconds: Long) {
+    private fun BootCard(minimize: (() -> Unit)?) {
+        val interaction = if (minimize == null) Modifier else Modifier.pointerInput(minimize) {
+            detectTapGestures { minimize() }
+        }
+
         Card(
-            modifier = Modifier.widthIn(max = 360.dp).padding(24.dp).pointerInput(Unit) { detectTapGestures { } },
+            modifier = Modifier.widthIn(max = 360.dp).padding(24.dp).then(interaction),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
                 contentColor = MaterialTheme.colorScheme.onSurface),
             shape = MaterialTheme.shapes.extraLarge,
@@ -2283,12 +2290,11 @@ open class VmActivity : ComponentActivity() {
                     Spacer(Modifier.height(12.dp))
                     val phase = when (state) {
                         GuestVm.State.PREPARING -> stringResource(R.string.st_preparing)
-                        GuestVm.State.BOOTING -> stringResource(R.string.st_booting, seconds.toInt())
                         GuestVm.State.STOPPING -> stringResource(R.string.st_stopping)
                         else -> "…"
                     }
                     Text(phase, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    if (vm.img.bootCount == 0 && state == GuestVm.State.BOOTING) {
+                    if (vm.img.bootCount == 0 && state == GuestVm.State.PREPARING) {
                         Spacer(Modifier.height(6.dp))
                         Text(stringResource(R.string.first_boot_hint),
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -608,21 +608,25 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         input.sinkProtocolB = prep.touchProtocolB
         prep.format?.let { recoveryFormat = it; log("recovery framebuffer: ${when (it) { 0 -> "RGB565"; 2 -> "BGRA_8888"; else -> "32-bit RGBX" }}") }
         input.rateHz = settings.touchHz
-        input.mtMode = settings.mtMode
-        input.trackballEnabled = false // recovery does not load the Android evdev shim
+        input.mtMode = when {
+            is64 -> 0
+            prep.preloadedTouchProtocolB -> 5
+            else -> settings.mtMode
+        }
+        input.wide = is64
+        input.trackballEnabled = false
         input.serve()
-        // recovery's minui opens /dev/input/event* through openat():
-        // a FIFO there gets the raw input_event stream straight from InputService
         runCatching {
-            val ev = File(RecoveryImage.dir(paths), "dev/input/event0")
-            ev.delete()
-            android.system.Os.mkfifo(ev.path, "600".toInt(8))
-            val fd = android.system.Os.open(ev.path, android.system.OsConstants.O_RDWR or android.system.OsConstants.O_NONBLOCK, 0)
-            input.sink = java.io.FileOutputStream(fd)
-            for (alt in listOf("event1", "event2", "event3")) {
-                val f = File(RecoveryImage.dir(paths), "dev/input/$alt")
-                f.delete()
-                runCatching { android.system.Os.symlink(ev.path, f.path) }
+            val recoveryInput = File(RecoveryImage.dir(paths), "dev/input")
+            val ev = File(recoveryInput, "event0")
+
+            for (name in listOf("event0", "event1", "event2", "event3")) {
+                java.nio.file.Files.deleteIfExists(File(recoveryInput, name).toPath())
+            }
+            if (is64) {
+                check(ev.createNewFile()) { "Cannot create the recovery input node" }
+            } else {
+                input.openRecoveryFifo(ev)
             }
         }.onFailure { log("recovery: no input channel: ${it.message}") }
         val (w, h) = runCatching { File(paths.root, "dhd.fbgeom").readText().trim().split(Regex("\\s+")).map { it.toInt() } }
@@ -650,6 +654,13 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
             "DHD_FB_W" to "$w", "DHD_FB_H" to "$h", "DHD_IN_W" to "$w", "DHD_IN_H" to "$h",
             "DHD_INPUT" to paths.inputSock.absolutePath,
         ))
+        if (is64) {
+            val env = pb.environment()
+
+            env.remove("LD_PRELOAD")
+            env["AEMU64_ROOT"] = r.absolutePath
+            env["AEMU64_INPUT"] = paths.inputSock.absolutePath
+        }
         powerHandled = false
         bootAt = System.currentTimeMillis()
         val p = pb.start()
@@ -3072,6 +3083,32 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         .ifEmpty { img.services.filter { it.name == "zygote" || it.name == "zygote_secondary" } }
         .also { zygotePlanCache = it }
 
+    private fun bootAnimationHasOnlyBinderWorkers(pid: Int): Boolean {
+        val threads = File("/proc/$pid/task").listFiles() ?: return false
+        val workers = threads.filter { it.name != pid.toString() }
+
+        return workers.isNotEmpty() && threads.size == workers.size + 1 && workers.all { thread ->
+            runCatching {
+                val name = File(thread, "comm").readText().trim()
+
+                name.startsWith("Binder_") || name.startsWith("Binder:")
+            }.getOrDefault(false)
+        }
+    }
+
+    private fun standardBootAnimationPid(process: Process): Int? {
+        val pid = pidOf(process) ?: return null
+
+        if (img.api !in 21..25) return null
+        return pid.takeIf {
+            runCatching {
+                File("/proc/$pid/cmdline").readText().split('\u0000').any { arg ->
+                    arg.substringAfterLast('/') == "bootanimation"
+                }
+            }.getOrDefault(false)
+        }
+    }
+
     private fun onCtl(start: Boolean, svc: String, restart: Boolean = false) {
         // Added for AEmulator Plus (2026-11-27): Android 5.0 to 6.0 reboot to recovery in two steps. PowerManagerService.lowLevelReboot
         // does not set sys.powerctl for "recovery": it sets "ctl.start pre-recovery", a service that runs /system/bin/uncrypt (turns the
@@ -3111,10 +3148,29 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
                 // leaves by itself (exit 0) once its loop sees the property and calls stopProcess().
                 val p = synchronized(procs) { procs["bootanim"] } ?: return
                 Thread {
+                    val animationPid = standardBootAnimationPid(p)
                     var waited = 0
+                    var binderOnlyPreviously = false
+
                     while (!stopping && p.isAlive) {
+                        val binderOnly: Boolean
+
                         if (p.waitFor(1, java.util.concurrent.TimeUnit.SECONDS)) break
                         waited++
+                        if (animationPid != null && props.get("init.svc.bootanim") == "stopped") return@Thread
+                        binderOnly = animationPid != null && props.get("service.bootanim.exit") == "1" &&
+                            bootAnimationHasOnlyBinderWorkers(animationPid)
+                        if (binderOnly && binderOnlyPreviously) {
+                            val published = synchronized(procs) {
+                                procs["bootanim"] === p && props.get("service.bootanim.exit") == "1" &&
+                                    props.get("init.svc.bootanim") == "running" && props.put("init.svc.bootanim", "stopped")
+                            }
+                            if (published) {
+                                log("boot animation renderer exited, publishing init.svc.bootanim=stopped")
+                                return@Thread
+                            }
+                        }
+                        binderOnlyPreviously = binderOnly
                         // Watchdog: the guest reported boot completion and set the exit property, yet the animation keeps drawing.
                         // Record what the guest can actually read, re-assert the property once, and only then give up waiting:
                         // a layer that is already stuck on top of a finished UI cannot be made worse by killing its owner.

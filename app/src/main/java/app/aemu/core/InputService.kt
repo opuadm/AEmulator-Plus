@@ -3,6 +3,12 @@ package app.aemu.core
 
 import android.os.Process
 import android.os.SystemClock
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
+import java.io.File
+import java.io.FileDescriptor
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -457,6 +463,8 @@ class InputService(private val paths: VmPaths, private val log: (String) -> Unit
     }
 
     fun stop() {
+        sink?.let { runCatching { Os.close(it) } }
+        sink = null
         server.stop()
         trackballServer.stop()
         padServer.stop(); keyboardServer.stop(); penServer.stop()
@@ -470,7 +478,18 @@ class InputService(private val paths: VmPaths, private val log: (String) -> Unit
 
     @Synchronized
     fun touch(now: List<P>, force: Boolean = false) {
-        if (!touchEnabled) { pending = null; return }
+        val recoverySink = sink
+
+        if (!touchEnabled || (clients.isEmpty() && (recoverySink == null || !recoveryFifoHasReader(recoverySink)))) {
+            pending = null
+            lastSentPts = emptyList()
+            lastIds = emptyList()
+            wasDown = false
+            slotTrackingId.fill(-1)
+            bActive = false
+            bId = -1
+            return
+        }
         // Real touch panels report only when a finger moves. A held finger (typing on the soft keyboard) used to
         // be re-sent as identical frames; 1.5/1.6 hand every one to the IME window and wait for it to finish the
         // event, so a slow IME (AxT9) fell behind and the whole screen stopped taking input.
@@ -521,7 +540,32 @@ class InputService(private val paths: VmPaths, private val log: (String) -> Unit
     }
 
     /** Extra consumer of the raw input_event stream (recovery mode: a FIFO the guest reads as /dev/input/event0). */
-    @Volatile var sink: java.io.OutputStream? = null
+    @Volatile private var sink: FileDescriptor? = null
+
+    fun openRecoveryFifo(file: File) {
+        val flags = OsConstants.O_NONBLOCK or OsConstants.O_CLOEXEC
+        val bootstrapReader: FileDescriptor
+
+        Os.mkfifo(file.path, "600".toInt(8))
+        bootstrapReader = Os.open(file.path, OsConstants.O_RDONLY or flags, 0)
+        try {
+            sink = Os.open(file.path, OsConstants.O_WRONLY or flags, 0)
+        } finally {
+            Os.close(bootstrapReader)
+        }
+    }
+
+    private fun recoveryFifoHasReader(fd: FileDescriptor): Boolean {
+        val status = StructPollfd()
+        val errors = OsConstants.POLLERR or OsConstants.POLLHUP or OsConstants.POLLNVAL
+
+        status.fd = fd
+        status.events = OsConstants.POLLOUT.toShort()
+        return runCatching {
+            Os.poll(arrayOf(status), 0)
+            (status.revents.toInt() and errors) == 0
+        }.getOrDefault(false)
+    }
 
     /**
      * The recovery behind [sink] reads touch as multitouch protocol B (LG's swipe gestures): ABS_MT_SLOT, a
@@ -805,10 +849,15 @@ class InputService(private val paths: VmPaths, private val log: (String) -> Unit
         b.flip(); b.get(a); b.clear()
         // the FIFO is non-blocking: while the recovery is not reading yet (or stalls) a full pipe drops events
         // instead of freezing the UI thread; a frame is below PIPE_BUF, so it is written whole or not at all
-        sink?.let { s ->
-            try { s.write(a); s.flush() } catch (e: java.io.IOException) {
-                val full = (e.cause as? android.system.ErrnoException)?.errno == android.system.OsConstants.EAGAIN
-                if (!full) sink = null
+        sink?.let { fd ->
+            if (!recoveryFifoHasReader(fd)) return@let
+            try {
+                Os.write(fd, a, 0, a.size)
+            } catch (e: ErrnoException) {
+                if (e.errno != OsConstants.EAGAIN && e.errno != OsConstants.EPIPE && sink === fd) {
+                    sink = null
+                    runCatching { Os.close(fd) }
+                }
             }
         }
         val w = widen(a)
