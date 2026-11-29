@@ -22,6 +22,7 @@
   ],
   "skinWidth": 480,
   "skinHeight": 800,
+  "skinDensity": 240,
   "skinKeys": [
    {
     "key": "home",
@@ -79,6 +80,7 @@
   ],
   "skinWidth": 1080,
   "skinHeight": 1920,
+  "skinDensity": 360,
   "skinKeys": [
    {
     "key": "back",
@@ -159,6 +161,7 @@
   ],
   "skinWidth": 720,
   "skinHeight": 1280,
+  "skinDensity": 320,
   "skinKeys": [
    {
     "key": "home",
@@ -216,6 +219,7 @@
   ],
   "skinWidth": 1080,
   "skinHeight": 1920,
+  "skinDensity": 480,
   "skinKeys": [
    {
     "key": "home",
@@ -273,6 +277,7 @@
   ],
   "skinWidth": 320,
   "skinHeight": 480,
+  "skinDensity": 160,
   "skinKeys": [
    {
     "key": "home",
@@ -330,6 +335,7 @@
   ],
   "skinWidth": 540,
   "skinHeight": 960,
+  "skinDensity": 240,
   "skinKeys": [
    {
     "key": "home",
@@ -387,6 +393,7 @@
   ],
   "skinWidth": 1080,
   "skinHeight": 1920,
+  "skinDensity": 480,
   "skinKeys": [
    {
     "key": "home",
@@ -444,6 +451,7 @@
   ],
   "skinWidth": 1080,
   "skinHeight": 1920,
+  "skinDensity": 432,
   "skinKeys": [
    {
     "key": "home",
@@ -499,8 +507,9 @@
    0.9599999785423279,
    0.9083548188209534
   ],
-  "skinWidth": 540,
-  "skinHeight": 960,
+  "skinWidth": 1440,
+  "skinHeight": 2560,
+  "skinDensity": 560,
   "skinKeys": [
    {
     "key": "home",
@@ -556,8 +565,9 @@
    0.9599999785423279,
    0.9072705507278442
   ],
-  "skinWidth": 540,
-  "skinHeight": 960,
+  "skinWidth": 1440,
+  "skinHeight": 2560,
+  "skinDensity": 560,
   "skinKeys": [
    {
     "key": "home",
@@ -613,8 +623,9 @@
    0.9646133682830931,
    0.901962846126884
   ],
-  "skinWidth": 1080,
-  "skinHeight": 1920,
+  "skinWidth": 1440,
+  "skinHeight": 2560,
+  "skinDensity": 560,
   "skinKeys": [
    {
     "key": "home",
@@ -670,8 +681,9 @@
    0.9619422572178478,
    0.9027252346924477
   ],
-  "skinWidth": 1080,
-  "skinHeight": 1920,
+  "skinWidth": 1440,
+  "skinHeight": 2560,
+  "skinDensity": 560,
   "skinKeys": [
    {
     "key": "home",
@@ -729,6 +741,7 @@
   ],
   "skinWidth": 1080,
   "skinHeight": 2220,
+  "skinDensity": 420,
   "skinKeys": [],
   "skinLed": [
    0.1568228155374527,
@@ -758,6 +771,7 @@
   ],
   "skinWidth": 1080,
   "skinHeight": 1920,
+  "skinDensity": 480,
   "skinKeys": [],
   "skinLed": [
    0.8782379627227783,
@@ -785,8 +799,9 @@
    0.9441624365482234,
    0.8939072660446707
   ],
-  "skinWidth": 1080,
-  "skinHeight": 1920,
+  "skinWidth": 1440,
+  "skinHeight": 2560,
+  "skinDensity": 560,
   "skinKeys": [],
   "skinLed": [
    0.8410593271255493,
@@ -816,6 +831,7 @@
   ],
   "skinWidth": 1080,
   "skinHeight": 1920,
+  "skinDensity": 440,
   "skinKeys": [
    {
     "key": "home",
@@ -873,6 +889,7 @@
   ],
   "skinWidth": 768,
   "skinHeight": 1280,
+  "skinDensity": 320,
   "skinKeys": [],
   "skinLed": [
    0.1487647444009781,
@@ -902,6 +919,7 @@
   ],
   "skinWidth": 1080,
   "skinHeight": 1920,
+  "skinDensity": 420,
   "skinKeys": [
    {
     "key": "home",
@@ -959,6 +977,7 @@
   ],
   "skinWidth": 720,
   "skinHeight": 1280,
+  "skinDensity": 320,
   "skinKeys": [
    {
     "key": "home",
@@ -1016,6 +1035,7 @@
   ],
   "skinWidth": 720,
   "skinHeight": 1280,
+  "skinDensity": 320,
   "skinKeys": [
    {
     "key": "home",
@@ -1073,6 +1093,7 @@
   ],
   "skinWidth": 720,
   "skinHeight": 1440,
+  "skinDensity": 320,
   "skinKeys": [],
   "skinLed": [
    0.13166384398937225,
@@ -1102,6 +1123,7 @@
   ],
   "skinWidth": 240,
   "skinHeight": 320,
+  "skinDensity": 120,
   "skinKeys": [
    {
     "key": "home",
@@ -1159,6 +1181,7 @@
   ],
   "skinWidth": 1080,
   "skinHeight": 1920,
+  "skinDensity": 480,
   "skinKeys": [],
   "skinLed": [
    0.8822721838951111,
@@ -1188,6 +1211,7 @@
   ],
   "skinWidth": 1080,
   "skinHeight": 1920,
+  "skinDensity": 480,
   "skinKeys": [],
   "skinLed": [
    0.14911416172981262,
@@ -1217,6 +1241,7 @@
   ],
   "skinWidth": 1080,
   "skinHeight": 1920,
+  "skinDensity": 420,
   "skinKeys": [],
   "skinLed": [
    0.7903860807418823,
@@ -1246,6 +1271,7 @@
   ],
   "skinWidth": 800,
   "skinHeight": 1280,
+  "skinDensity": 213,
   "skinKeys": [],
   "skinLed": [
    0.5011962652206421,
@@ -1275,6 +1301,7 @@
   ],
   "skinWidth": 600,
   "skinHeight": 1024,
+  "skinDensity": 160,
   "skinKeys": [],
   "skinLed": [
    0.15776421129703522,
@@ -1304,6 +1331,7 @@
   ],
   "skinWidth": 1280,
   "skinHeight": 800,
+  "skinDensity": 160,
   "skinKeys": [
    {
     "key": "home",
@@ -1359,8 +1387,9 @@
    0.8779803646563815,
    0.8912885662431942
   ],
-  "skinWidth": 800,
-  "skinHeight": 1280,
+  "skinWidth": 600,
+  "skinHeight": 1024,
+  "skinDensity": 160,
   "skinKeys": [],
   "skinLed": [
    0.24309450387954712,
@@ -1388,8 +1417,9 @@
    0.9866666793823242,
    0.91376793384552
   ],
-  "skinWidth": 1080,
-  "skinHeight": 1920,
+  "skinWidth": 1440,
+  "skinHeight": 2560,
+  "skinDensity": 560,
   "skinKeys": [
    {
     "key": "home",
@@ -1447,6 +1477,7 @@
   ],
   "skinWidth": 800,
   "skinHeight": 1280,
+  "skinDensity": 320,
   "skinKeys": [
    {
     "key": "home",
@@ -1504,6 +1535,7 @@
   ],
   "skinWidth": 320,
   "skinHeight": 480,
+  "skinDensity": 160,
   "skinKeys": [
    {
     "key": "center",
@@ -1570,6 +1602,7 @@
   ],
   "skinWidth": 480,
   "skinHeight": 800,
+  "skinDensity": 240,
   "skinKeys": [
    {
     "key": "home",
@@ -1625,8 +1658,9 @@
    0.9566666483879089,
    0.8919803500175476
   ],
-  "skinWidth": 0,
-  "skinHeight": 0,
+  "skinWidth": 1080,
+  "skinHeight": 1920,
+  "skinDensity": 420,
   "skinKeys": [],
   "skinLed": [
    0.8501504063606262,
@@ -1654,8 +1688,9 @@
    0.9633333086967468,
    0.9045307636260986
   ],
-  "skinWidth": 0,
-  "skinHeight": 0,
+  "skinWidth": 1440,
+  "skinHeight": 2560,
+  "skinDensity": 560,
   "skinKeys": [],
   "skinLed": [
    0.857781171798706,
@@ -1683,12 +1718,168 @@
    0.95333331823349,
    0.8791732788085938
   ],
-  "skinWidth": 0,
-  "skinHeight": 0,
+  "skinWidth": 1080,
+  "skinHeight": 1920,
+  "skinDensity": 420,
   "skinKeys": [],
   "skinLed": [
    0.828384280204773,
    0.062247734516859055
   ]
+ },
+ {
+  "id": "skin-galaxy-s10",
+  "name": "Galaxy S10",
+  "brand": "Samsung",
+  "glyphs": "LOLLIPOP",
+  "barColor": -16777216,
+  "iconColor": -1,
+  "pressColor": -14211289,
+  "pressGlow": false,
+  "halo": true,
+  "roundedBar": false,
+  "iconScale": 1.1298086643218994,
+  "frameColor": -16777216,
+  "frameImage": "skin-galaxy-s10.png",
+  "screenCorner": 30,
+  "skinScreen": [
+   0.01666666753590107,
+   0.016210824251174927,
+   0.9800000190734863,
+   0.9728001356124878
+  ],
+  "skinWidth": 1080,
+  "skinHeight": 2280,
+  "skinDensity": 420,
+  "skinKeys": [],
+  "skinLed": [
+   0.48059430718421936,
+   0.0001690372737357393
+  ],
+  "skinOverlay": "skin-galaxy-s10-overlay.png"
+ },
+ {
+  "id": "skin-galaxy-note-10",
+  "name": "Galaxy Note 10",
+  "brand": "Samsung",
+  "glyphs": "LOLLIPOP",
+  "barColor": -16777216,
+  "iconColor": -1,
+  "pressColor": -14211289,
+  "pressGlow": false,
+  "halo": true,
+  "roundedBar": false,
+  "iconScale": 1.1298086643218994,
+  "frameColor": -16777216,
+  "frameImage": "skin-galaxy-note-10.png",
+  "screenCorner": 10,
+  "skinScreen": [
+   0.023333333432674408,
+   0.018084555864334106,
+   0.9733333587646484,
+   0.9723916053771973
+  ],
+  "skinWidth": 1080,
+  "skinHeight": 2280,
+  "skinDensity": 440,
+  "skinKeys": [],
+  "skinLed": [
+   0.4983333349227905,
+   0.009999999776482582
+  ],
+  "skinOverlay": "skin-galaxy-note-10-overlay.png"
+ },
+ {
+  "id": "skin-galaxy-s10-plus",
+  "name": "Galaxy S10+",
+  "brand": "Samsung",
+  "glyphs": "LOLLIPOP",
+  "barColor": -16777216,
+  "iconColor": -1,
+  "pressColor": -14211289,
+  "pressGlow": false,
+  "halo": true,
+  "roundedBar": false,
+  "iconScale": 1.1298086643218994,
+  "frameColor": -16777216,
+  "frameImage": "skin-galaxy-s10-plus.png",
+  "screenCorner": 28,
+  "skinScreen": [
+   0.02666666731238365,
+   0.02245020866394043,
+   0.9800000190734863,
+   0.9697004556655884
+  ],
+  "skinWidth": 1080,
+  "skinHeight": 2280,
+  "skinDensity": 420,
+  "skinKeys": [],
+  "skinLed": [
+   0.503333330154419,
+   0.010450238361954689
+  ],
+  "skinOverlay": "skin-galaxy-s10-plus-overlay.png"
+ },
+ {
+  "id": "skin-galaxy-s10e",
+  "name": "Galaxy S10e",
+  "brand": "Samsung",
+  "glyphs": "LOLLIPOP",
+  "barColor": -16777216,
+  "iconColor": -1,
+  "pressColor": -14211289,
+  "pressGlow": false,
+  "halo": true,
+  "roundedBar": false,
+  "iconScale": 1.1298086643218994,
+  "frameColor": -16777216,
+  "frameImage": "skin-galaxy-s10e.png",
+  "screenCorner": 32,
+  "skinScreen": [
+   0.046666666865348816,
+   0.022357642650604248,
+   0.9566666483879089,
+   0.9694187045097351
+  ],
+  "skinWidth": 1080,
+  "skinHeight": 2280,
+  "skinDensity": 440,
+  "skinKeys": [],
+  "skinLed": [
+   0.5101279616355896,
+   0
+  ],
+  "skinOverlay": "skin-galaxy-s10e-overlay.png"
+ },
+ {
+  "id": "skin-redmi-9a",
+  "name": "Redmi 9A",
+  "brand": "Xiaomi",
+  "glyphs": "LOLLIPOP",
+  "barColor": -16777216,
+  "iconColor": -1,
+  "pressColor": -14211289,
+  "pressGlow": false,
+  "halo": true,
+  "roundedBar": false,
+  "iconScale": 1.1298086643218994,
+  "frameColor": -16777216,
+  "frameImage": "skin-redmi-9a.png",
+  "screenCorner": 34,
+  "skinScreen": [
+   0.0533333346247673,
+   0.027816593647003174,
+   0.9466666579246521,
+   0.9581209421157837
+  ],
+  "skinWidth": 720,
+  "skinHeight": 1600,
+  "skinDensity": 320,
+  "skinKeys": [],
+  "skinLed": [
+   0.5123759508132935,
+   0.0002785173710435629
+  ],
+  "skinOverlay": "skin-redmi-9a-overlay.png"
  }
 ]

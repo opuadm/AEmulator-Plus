@@ -576,4 +576,6 @@
     <string name="nav_hide">Android-Tastenleiste ausblenden</string>
     <string name="vs_gl_trace">GL-Aufrufe aufzeichnen (für Fehlerberichte)</string>
     <string name="vs_gl_trace_sub">Hält die letzten 16.000 Aufrufe der GPU-Brücke samt GL-Fehler und Zustand jedes Zeichenvorgangs im Speicher und hängt sie als gl-trace.txt an den Log-Export an. Bremsen das Zeichnen etwas, daher normalerweise aus lassen. Öffnen Sie den Bildschirm, der falsch gezeichnet wird, und exportieren Sie dann die Logs. Wirkt beim nächsten Start.</string>
+    <string name="vs_folder_share">Ordnerfreigabe</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

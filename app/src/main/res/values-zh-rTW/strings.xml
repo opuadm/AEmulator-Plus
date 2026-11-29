@@ -576,4 +576,6 @@
     <string name="nav_hide">隱藏 Android 按鈕列</string>
     <string name="vs_gl_trace">記錄 GL 呼叫（供問題回報）</string>
     <string name="vs_gl_trace_sub">在記憶體中保留 GPU 橋接最近 16,000 次呼叫，包含每次繪製的 GL 錯誤與狀態，並以 gl-trace.txt 加入日誌匯出。會稍微拖慢繪製，平時請保持關閉。先開啟繪製異常的畫面，再匯出日誌。下次啟動生效。</string>
+    <string name="vs_folder_share">資料夾共用</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

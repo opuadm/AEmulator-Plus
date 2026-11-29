@@ -576,4 +576,6 @@
     <string name="nav_hide">Ẩn thanh nút của Android</string>
     <string name="vs_gl_trace">Ghi lại các lệnh gọi GL (cho báo cáo lỗi)</string>
     <string name="vs_gl_trace_sub">Giữ trong bộ nhớ 16.000 lệnh gọi cầu GPU gần nhất cùng lỗi GL và trạng thái của mỗi lần vẽ, rồi thêm vào bản xuất nhật ký dưới dạng gl-trace.txt. Làm vẽ chậm một chút, nên thường để tắt. Mở màn hình vẽ sai rồi xuất nhật ký. Có hiệu lực ở lần khởi động kế tiếp.</string>
+    <string name="vs_folder_share">Chia sẻ thư mục</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

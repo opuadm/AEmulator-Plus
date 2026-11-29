@@ -31,7 +31,7 @@
     <string name="start">Start</string>
     <string name="rename">Rename</string>
     <string name="help_title">Supported firmware</string>
-    <string name="help_text">• Android 2.3 and 4.0–4.4: main support; 5.x–6.x: experimental.\n• 32-bit ARM firmware only (armeabi / armeabi-v7a).\n\nFormats:\n• CWM/TWRP recovery ZIP (MIUI, CyanogenMod, ports, most custom ROMs);\n• Samsung: Odin .tar / .tar.md5 or a ZIP with AP_*.tar.md5;\n• Google factory images (.tgz / .zip);\n• system.img (ext4, sparse), TWRP backup system.ext4.win;\n• OTA with system.new.dat(.br) + system.transfer.list.\n\nBest if the archive contains boot.img: the service start order is taken from it.</string>
+    <string name="help_text">• Android 2.3 and 4.0–4.4: main support; 5.x and newer: experimental.\n\nFormats:\n• CWM/TWRP recovery ZIP (MIUI, CyanogenMod, ports, most custom ROMs);\n• Samsung: Odin .tar / .tar.md5 or a ZIP with AP_*.tar.md5;\n• Google factory images (.tgz / .zip);\n• system.img (ext4, sparse), TWRP backup system.ext4.win;\n• OTA with system.new.dat(.br) + system.transfer.list.\n\nBest if the archive contains boot.img: the service start order is taken from it.</string>
     <string name="vs_screen">Guest screen</string>
     <string name="vs_fixed_2x">Android 2.x uses a fixed 480×800 screen at 240 dpi.</string>
     <string name="vs_screen_hint">A smaller screen makes the system faster.</string>
@@ -110,6 +110,8 @@
     <string name="vs_memory_aggressive_sub">Keeps few background apps and checks often, so memory is freed early. Uses the least memory, but apps restart more often. Takes effect after a full VM restart.</string>
     <string name="vs_netdebug">HTTP debugger</string>
     <string name="vs_netdebug_sub">Logs the guest’s HTTP and HTTPS requests and can answer or change them (menu › HTTP debugger). Puts a debugging CA into the guest’s trust store. Applies at the next full start.</string>
+    <string name="vs_vpn">VPN apps</string>
+    <string name="vs_vpn_sub">Lets a VPN app inside the guest create its tunnel. While the tunnel is up, the guest’s TCP, UDP and DNS (IPv4 and IPv6) go through it. Off while the HTTP debugger is on. Applies at the next full start.</string>
     <string name="m_netdebug">HTTP debugger</string>
     <string name="as_accent">Accent color</string>
     <string name="as_accent_sub">Pick any color to restyle the whole app</string>
@@ -171,7 +173,7 @@
     <string name="vs_qemu_args">Extra qemu options</string>
     <string name="vs_qemu_args_sub">Example: -d unimp DHD_TBFLUSH=2 (NAME=value becomes an environment variable)</string>
     <string name="vs_strace">Trace system calls of services</string>
-    <string name="vs_strace_sub">Service names separated by commas, e.g. mediaserver,zygote. Slows those services down and writes the trace to their logs. Applies at the next boot.</string>
+    <string name="vs_strace_sub">Service names separated by commas, e.g. mediaserver,zygote. Add :all (zygote:all) to trace every system call, not only the ones the runner intercepts. Slows those services down; the trace goes to their logs, and for a native arm64 system to dev/.aemu-trace.log, which the diagnostics export includes. Whatever a traced service starts is traced too (zygote: every app). Applies at the next boot.</string>
     <string name="vs_wifi">Wi-Fi network</string>
     <string name="vs_wifi_sub">Shows the host\'s internet to the VM as a connected Wi-Fi network instead of Ethernet. Android 2.3 and 4.0–17 (8–17: experimental). Applies at the next boot.</string>
     <string name="vs_wifi_ssid">Network name (SSID)</string>
@@ -276,7 +278,7 @@
     <string name="container_of">Based on: %1$s</string>
     <string name="vs_fulldex">Full app compilation</string>
     <string name="vs_fulldex_sub">ART compiles apps to machine code: first boot and installs take much longer, apps run faster</string>
-    <string name="m_install_apk">Install APK…</string>
+    <string name="m_install_apk">Install APK, XAPK or APKS…</string>
     <string name="m_install_apk_start">Installing…</string>
     <string name="m_device">Device state</string>
     <string name="m_airplane">Airplane mode</string>
@@ -425,8 +427,8 @@
     <string name="vm_import_csc_replace">Replace CSC (Samsung)</string>
     <string name="vm_import_csc_working">Reading CSC package… Stop all VMs before importing.</string>
     <string name="vm_import_csc_done">CSC installed into /system/csc (carrier apps bundled in the package are not installed). Restart the VM to apply it.</string>
-    <string name="as_tablet_navbar_rotation">Rotate tablet navbar</string>
-    <string name="as_tablet_navbar_rotation_sub">Follow the tablet window rotation. Off keeps controls on the device’s natural bottom edge. Does not follow motion when host auto-rotate is off. Guest screen is never rotated or stretched by the host.</string>
+    <string name="as_tablet_navbar_rotation">Rotate navbar with the host</string>
+    <string name="as_tablet_navbar_rotation_sub">The whole window (title bar, navbar, floating pads) follows the host’s rotation. Off keeps the controls on the device’s natural bottom edge. Does not follow motion when host auto-rotate is off. The guest itself is never rotated or stretched by the host.</string>
     <string name="soc_warning_title">Chipset compatibility is unverified</string>
     <string name="soc_unknown">Unknown chipset</string>
     <string name="soc_warning_ok">Understood</string>
@@ -641,4 +643,13 @@
         <item quantity="one">%1$d ROM</item>
         <item quantity="other">%1$d ROMs</item>
     </plurals>
+    <string name="vs_folder_share">Folder sharing</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
+    <string name="vs_sec_emulation">Emulation</string>
+    <string name="vs_sec_memory">Memory</string>
+    <string name="vs_sec_os_behavior">OS behavior</string>
+    <string name="vs_sec_hardware">Hardware</string>
+    <string name="vs_sec_os_image">OS image</string>
+    <string name="vs_sec_input">Input</string>
+    <string name="vs_sec_debug">Debug</string>
 </resources>

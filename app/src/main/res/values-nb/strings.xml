@@ -585,4 +585,6 @@
     <string name="nav_hide">Skjul Androids knappelinje</string>
     <string name="vs_gl_trace">Logg GL-kall (for feilrapporter)</string>
     <string name="vs_gl_trace_sub">Holder de siste 16 000 kallene til GPU-broen med GL-feilen og tilstanden for hver tegning i minnet og legger dem i logg-eksporten som gl-trace.txt. Gjør tegningen litt tregere, så la den vanligvis være av. Åpne skjermen som tegnes feil, og eksporter deretter loggene. Gjelder ved neste start.</string>
+    <string name="vs_folder_share">Mappedeling</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

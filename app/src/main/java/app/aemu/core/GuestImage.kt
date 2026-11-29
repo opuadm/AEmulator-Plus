@@ -30,6 +30,8 @@ data class VmSettings(
     val netProxy: Boolean = true,
     /** HTTP debugger (netdebug): the guest's HTTP/HTTPS goes through a logging proxy with rules; applies at the next full VM boot */
     val netDebug: Boolean = false,
+    /** Emulated VPN (added 2026-11-29): a VPN app in the guest can create its tunnel (/dev/tun) and the guest's TCP, UDP and DNS go through it while it is up; on by default, native engine only. Applies at the next full VM boot. */
+    val vpn: Boolean = true,
     /** ADB over the network (AdbServer) was switched on for this VM: it is started again once the guest's adbd is up at every boot. Set from the ADB dialog, not the settings sheet. */
     val adbNet: Boolean = false,
     val lowRam: Boolean = false,
@@ -42,14 +44,22 @@ data class VmSettings(
     val trackball: Boolean = false,
     val trackballDpad: Boolean = false,
     val trackballStepDp: Int = 18,
-    /** Input method "mouse and keyboard": an emulated touchpad and keyboard replace the touch screen; applies at the next full VM boot. */
-    val mouseKeyboard: Boolean = false,
-    /** Input method "keypad": a feature-phone key window; independent of touch and of [mouseKeyboard]. */
+    /**
+     * Input method "mouse": an emulated touchpad replaces the touch screen (the guest has no touch device any more, every key then
+     * goes through the keyboard device); applies at the next full VM boot.
+     */
+    val mouse: Boolean = false,
+    /**
+     * Input method "keyboard": an emulated keyboard device and the floating keyboard (or the keys a skin draws). Touch and mouse are
+     * left alone; applies at the next full VM boot.
+     */
+    val keyboard: Boolean = false,
+    /** Input method "keypad": a feature-phone key window; independent of touch, [mouse] and [keyboard]. */
     val keypad: Boolean = false,
     /**
      * Input method "S-Pen" (opt-in): the guest gets an extra digitizer named sec_e-pen, and a navigation-bar button switches
      * "S-Pen mode" on and off; while it is on every touch on the guest screen is reported as coming from the pen. Independent
-     * of [mouseKeyboard] and [keypad]; applies at the next full VM boot (the guest only looks for input devices at boot).
+     * of [mouse], [keyboard] and [keypad]; applies at the next full VM boot (the guest only looks for input devices at boot).
      */
     val spen: Boolean = false,
     /**
@@ -65,6 +75,7 @@ data class VmSettings(
     val showLed: Boolean = true,
     val vibration: Boolean = true,
     val hostBattery: Boolean = true,
+    val folderShare: Boolean = false,
     /** Explicit host-camera opt-in; applies at the next full VM boot. */
     val camera: Boolean = false,
     /** Explicit host-microphone opt-in (guest app records from the phone microphone); applies at the next full VM boot. */
@@ -216,16 +227,17 @@ data class VmSettings(
     fun toJson(): JSONObject = JSONObject()
         .put("width", width).put("height", height).put("density", density)
         .put("gpu", gpu).put("hwui", hwui).put("jit", jit).put("fullDexopt", fullDexopt).put("fbHz", fbHz)
-        .put("touchHz", touchHz).put("netProxy", netProxy).put("netDebug", netDebug).put("adbNet", adbNet).put("lowRam", lowRam).put("memoryMode", memoryMode)
+        .put("touchHz", touchHz).put("netProxy", netProxy).put("netDebug", netDebug).put("vpn", vpn).put("adbNet", adbNet).put("lowRam", lowRam).put("memoryMode", memoryMode)
         .put("showFrame", showFrame).put("showNavBar", showNavBar)
         .put("hideMenuButton", hideMenuButton)
         .put("navButtons", NavControls.encode(NavControls.parse(navButtons)))
         .put("trackball", trackball).put("trackballDpad", trackballDpad)
         .put("trackballStepDp", trackballStepDp.coerceIn(4, 48))
-        .put("mouseKeyboard", mouseKeyboard).put("keypad", keypad).put("spen", spen).put("xperiaPlay", xperiaPlay)
+        .put("mouse", mouse).put("keyboard", keyboard).put("keypad", keypad).put("spen", spen).put("xperiaPlay", xperiaPlay)
         .put("keepScreenOn", keepScreenOn).put("showLed", showLed).put("native32", native32).put("translate32", translate32).put("mtMode", mtMode).put("legacyEngine", legacyEngine)
         .put("vibration", vibration)
         .put("hostBattery", hostBattery)
+        .put("folderShare", folderShare)
         .put("camera", camera)
         .put("microphone", microphone)
         .put("bluetooth", bluetooth)
@@ -292,7 +304,11 @@ data class VmSettings(
             v.filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '_' || it == '-' || it == '.' }.take(HARDWARE_MAX)
 
         const val DEFAULT_KERNEL = "3.0.31-aemu"
-        const val DEFAULT_BASEBAND = "AEmulator"
+        /**
+         * Changed 2026-11-28: the baseband version a VM reports when none is set (was "AEmulator"): 1.00.<guest API level, 2 digits>.<the last
+         * part of the app's version, "0.0.0.3.17" -> 17>, e.g. 1.00.37.17 or 1.00.09.17.
+         */
+        fun defaultBaseband(api: Int): String = "1.00.${api.toString().padStart(2, '0')}.${app.aemu.BuildConfig.VERSION_NAME.substringAfterLast('.')}"
         const val KERNEL_MAX = 120
         const val BASEBAND_MAX = 64
 
@@ -352,7 +368,14 @@ data class VmSettings(
 
         /** The service names of a "mediaserver, zygote" list (commas, blanks or both); only characters valid in a file name are kept. */
         fun straceNames(v: String): Set<String> =
-            v.split(',', ' ', '\t', ';', '\n').map { n -> n.filter { it.isLetterOrDigit() && it.code < 128 || it == '_' || it == '-' || it == '.' } }
+            v.split(',', ' ', '\t', ';', '\n').map { n -> n.substringBefore(':').filter { it.isLetterOrDigit() && it.code < 128 || it == '_' || it == '-' || it == '.' } }
+                .filter { it.isNotEmpty() && it != "." && it != ".." }.toCollection(LinkedHashSet())
+
+        /** Modified for AEmulator Plus (2026-11-29): the names of that list written with ":all" ("zygote:all"): the native runner then traces
+         *  EVERY system call of the service and of what it forks (apps, for zygote), not only the ones it intercepts itself (paths, ids ...). */
+        fun straceAllNames(v: String): Set<String> =
+            v.split(',', ' ', '\t', ';', '\n').filter { it.substringAfter(':', "").equals("all", ignoreCase = true) }
+                .map { n -> n.substringBefore(':').filter { it.isLetterOrDigit() && it.code < 128 || it == '_' || it == '-' || it == '.' } }
                 .filter { it.isNotEmpty() && it != "." && it != ".." }.toCollection(LinkedHashSet())
 
         fun cleanSerial(v: String): String = v.filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }.take(SERIAL_MAX)
@@ -383,6 +406,7 @@ data class VmSettings(
                 touchHz = o.optInt("touchHz", d.touchHz),
                 netProxy = o.optBoolean("netProxy", d.netProxy),
                 netDebug = o.optBoolean("netDebug", d.netDebug),
+                vpn = o.optBoolean("vpn", d.vpn),
                 adbNet = o.optBoolean("adbNet", d.adbNet),
                 lowRam = o.optBoolean("lowRam", d.lowRam),
                 memoryMode = MemoryMode.parse(o.optString("memoryMode", d.memoryMode)).id,
@@ -393,7 +417,9 @@ data class VmSettings(
                 trackball = o.optBoolean("trackball", false),
                 trackballDpad = o.optBoolean("trackballDpad", false),
                 trackballStepDp = o.optInt("trackballStepDp", 18).coerceIn(4, 48),
-                mouseKeyboard = o.optBoolean("mouseKeyboard", false),
+                // "mouseKeyboard" is what older saves called the two together: both stay on for them
+                mouse = o.optBoolean("mouse", o.optBoolean("mouseKeyboard", false)),
+                keyboard = o.optBoolean("keyboard", o.optBoolean("mouseKeyboard", false)),
                 keypad = o.optBoolean("keypad", false),
                 spen = o.optBoolean("spen", false),
                 xperiaPlay = o.optBoolean("xperiaPlay", false),
@@ -401,6 +427,7 @@ data class VmSettings(
                 showLed = o.optBoolean("showLed", d.showLed),
                 vibration = o.optBoolean("vibration", d.vibration),
                 hostBattery = o.optBoolean("hostBattery", d.hostBattery),
+                folderShare = o.optBoolean("folderShare", d.folderShare),
                 camera = o.optBoolean("camera", d.camera),
                 microphone = o.optBoolean("microphone", d.microphone),
                 bluetooth = o.optBoolean("bluetooth", d.bluetooth),

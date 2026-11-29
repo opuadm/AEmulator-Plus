@@ -576,4 +576,6 @@
     <string name="nav_hide">اینڈرائیڈ بٹن بار چھپائیں</string>
     <string name="vs_gl_trace">GL کالز ریکارڈ کریں (بگ رپورٹس کے لیے)</string>
     <string name="vs_gl_trace_sub">GPU برج کی آخری 16,000 کالز کو GL خرابی اور ہر ڈرائنگ کی حالت کے ساتھ میموری میں رکھتا ہے اور انہیں لاگ ایکسپورٹ میں gl-trace.txt کے طور پر شامل کرتا ہے۔ ڈرائنگ کو تھوڑا سست کرتا ہے، اس لیے عام طور پر بند رکھیں۔ وہ اسکرین کھولیں جو غلط بنتی ہے، پھر لاگز ایکسپورٹ کریں۔ اگلی اسٹارٹ پر لاگو ہوگا۔</string>
+    <string name="vs_folder_share">فولڈر شیئرنگ</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

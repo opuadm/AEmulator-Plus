@@ -586,4 +586,6 @@
     <string name="nav_hide">Paslēpt Android pogu joslu</string>
     <string name="vs_gl_trace">Ierakstīt GL izsaukumus (kļūdu ziņojumiem)</string>
     <string name="vs_gl_trace_sub">Atmiņā tur pēdējos 16 000 GPU tilta izsaukumus ar GL kļūdu un katras zīmēšanas stāvokli un pievieno tos žurnālu eksportam kā gl-trace.txt. Nedaudz palēnina zīmēšanu, tāpēc parasti atstājiet izslēgtu. Atveriet ekrānu, kas zīmējas nepareizi, un tad eksportējiet žurnālus. Stājas spēkā nākamajā palaišanā.</string>
+    <string name="vs_folder_share">Mapes koplietošana</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

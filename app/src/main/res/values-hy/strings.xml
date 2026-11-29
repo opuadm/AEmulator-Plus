@@ -584,4 +584,6 @@
     <string name="nav_hide">Թաքցնել Android-ի կոճակների շերտը</string>
     <string name="vs_gl_trace">Գրանցել GL կանչերը (սխալների հաշվետվությունների համար)</string>
     <string name="vs_gl_trace_sub">Հիշողության մեջ պահում է GPU-կամրջի վերջին 16 000 կանչերը՝ GL սխալով և յուրաքանչյուր նկարչության վիճակով, և ավելացնում է դրանք գրանցամատյանների արտահանմանը որպես gl-trace.txt։ Մի փոքր դանդաղեցնում է նկարելը, ուստի սովորաբար թողեք անջատված։ Բացեք սխալ նկարվող էկրանը, ապա արտահանեք գրանցամատյանները։ Ուժի մեջ է մտնում հաջորդ գործարկման ժամանակ։</string>
+    <string name="vs_folder_share">Պանակի ընդհանուր օգտագործում</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

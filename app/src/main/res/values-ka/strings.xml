@@ -584,4 +584,6 @@
     <string name="nav_hide">Android-ის ღილაკების პანელის დამალვა</string>
     <string name="vs_gl_trace">GL-გამოძახებების ჟურნალიზაცია (შეცდომების ანგარიშებისთვის)</string>
     <string name="vs_gl_trace_sub">მეხსიერებაში იჭერს GPU-ხიდის ბოლო 16 000 გამოძახებას GL-შეცდომითა და ყოველი ხატვის მდგომარეობით და ჟურნალების ექსპორტს gl-trace.txt-ად ამატებს. ხატვას ოდნავ აყოვნებს, ამიტომ ჩვეულებრივ გამორთული დატოვეთ. გახსნეთ არასწორად დახატული ეკრანი და შემდეგ ექსპორტირეთ ჟურნალები. ამოქმედდება შემდეგ გაშვებაზე.</string>
+    <string name="vs_folder_share">ფოლდერის გაზიარება</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

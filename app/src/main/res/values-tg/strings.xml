@@ -587,4 +587,6 @@
     <string name="nav_hide">Пинҳон кардани тасмаи тугмаҳои Android</string>
     <string name="vs_gl_trace">Сабти даъватҳои GL (барои ҳисоботҳои хатогӣ)</string>
     <string name="vs_gl_trace_sub">Дар ҳофиза 16 000 даъвати охирини пули GPU-ро бо хатои GL ва ҳолати ҳар кашидан нигоҳ медорад ва онҳоро ба содироти журнал ҳамчун gl-trace.txt илова мекунад. Кашиданро каме суст мекунад, бинобар ин одатан хомӯш монед. Экрани бад кашидашударо кушоед, баъд журналҳоро содир кунед. Дар оғозкунии навбатӣ мавриди амал қарор мегирад.</string>
+    <string name="vs_folder_share">Мубодилаи ҷузвдон</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

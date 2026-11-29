@@ -209,3 +209,25 @@ The two drivers are **not part of this change**: `engines/kk/libGLES_aemu.so` (a
 (i386, the x86-kk one) have to be rebuilt from the new `guest.c` with `native/glbridge/build32-zig.sh` and `build-x86-zig.sh i386`; the
 binaries in the shipped asset directory are the previous ones until then. The Kotlin app code was not compiled with Gradle and nothing was
 run on a device or in qemu (only the two drivers were built, not loaded in a guest); 1.0 / 1.1 / 1.5 are taken from the 1.6 sources.
+
+- **2026-11-29**: XAPK / APKS / APKM support in VM menu › Install APK, and working split-APK installs in Install app from
+  phone. Added `app/src/main/java/app/aemu/core/SplitApk.kt` (binary-manifest reader, split classification, choice of the
+  splits that fit the guest's ABIs and density) and `core/ApkInstaller.kt` (bundle reading, staging in the shared card,
+  install through a `pm install-create` / `install-write` / `install-commit` session, XAPK game data copied to
+  `Android/obb` and `Android/data`); `ui/VmActivity.kt` (`installApk`, `installHostApp` now call `ApkInstaller`); new strings
+  in `res/values*/strings_install_app.xml` (English, Russian, Simplified Chinese; other languages fall back to English).
+  The old host-app install ran `pm install-multiple`, which is not a `pm` command (adb's client builds it from the session
+  calls), so it always fell back to the base APK alone and reported `INSTALL_FAILED_MISSING_SPLIT`. The Kotlin code was not
+  compiled with Gradle and nothing was run on a device or in qemu; the manifest reader and the split choice were checked
+  with a Python port against generated manifests, and the session script in dash and bash with a stub `pm`.
+
+- **2026-11-29**: Android 17 runner (`native/guest64/37/run64.c`, rebuilt `app/src/main/jniLibs/arm64-v8a/libaemu64_37.so` with
+  `sh native/guest64/build-zig.sh 37`; the same change is in the runners of 10, 11, 12, 13, 14, 15 and 16, `native/guest64/{29,30,31,33,34,35,36}/run64.c`): Chrome's sandboxed processes and WebView's isolated renderers were killed at start
+  (`ActivityManager: Bad startResult PID ... with actual UID 10592 (expected UID 90001)`, then "Force stopping ... start failure").
+  `young_zygote_child` looked for "zygote" only in the first 40 bytes of the parent's command line; the Rust zygote (`zygote_next`)
+  and the app zygote forked from it are started through this runner, so their command line begins with the host path of
+  `libaemu64_37.so` and the word comes after it: the child got no wait for the ids it leaves at `setresuid()`, and
+  `/proc/<pid>/status` showed the phone's uid. Now the whole command line is searched, the wait no longer stalls when the child's
+  ids equal its parent's, and the window is 5 s (child younger than 10 s) instead of 3 s (younger than 3 s). One line per wait
+  (`ids-wait pid=... zygote=... steps=... ids=yes|NONE`, at most 150 a boot) goes to `dev/aemu-xattr.log` in the log bundle. Not run on
+  a device or in qemu: the unmodified source was built first and is byte-identical to the shipped binary; the changed one only built.

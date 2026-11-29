@@ -576,4 +576,6 @@
     <string name="nav_hide">Android düğme çubuğunu gizle</string>
     <string name="vs_gl_trace">GL çağrılarını kaydet (hata raporları için)</string>
     <string name="vs_gl_trace_sub">GPU köprüsünün son 16.000 çağrısını GL hatası ve her çizimin durumuyla bellekte tutar ve günlük dışa aktarımına gl-trace.txt olarak ekler. Çizimi biraz yavaşlatır, bu yüzden genellikle kapalı bırakın. Yanlış çizilen ekranı açın, sonra günlükleri dışa aktarın. Bir sonraki başlatmada geçerli olur.</string>
+    <string name="vs_folder_share">Klasör paylaşımı</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

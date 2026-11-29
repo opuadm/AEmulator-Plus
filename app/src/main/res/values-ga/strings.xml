@@ -589,4 +589,6 @@
     <string name="nav_hide">Folaigh barra cnaipe Android</string>
     <string name="vs_gl_trace">Taifead glaonna GL (le haghaidh tuairiscí fabht)</string>
     <string name="vs_gl_trace_sub">Coinníonn sé na 16,000 glao is déanaí ar dhroichead an GPU sa chuimhne mar aon le hearráid GL agus staid gach tarraingt, agus cuireann sé le heaspórt na logaí iad mar gl-trace.txt. Moillíonn sé an tarraingt beagán, mar sin de ghnáth fág as é. Oscail an scáileán a tharraingítear go mícheart agus ansin easpórtáil na logaí. Beidh feidhm aige ag an gcéad amhailt eile.</string>
+    <string name="vs_folder_share">Comhroinnt fillteán</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

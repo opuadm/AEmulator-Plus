@@ -36,4 +36,12 @@ class NativeAbiListsTest {
         assertEquals("armeabi-v7a,armeabi", NativeAbiLists.pure32FromAbi(GuestArch.ARM, "armeabi"))
         assertEquals("x86", NativeAbiLists.pure32FromAbi(GuestArch.X86, "x86"))
     }
+
+    @Test fun translated32BitArmIsNotNative() {
+        assertEquals(mapOf("ro.dalvik.vm.isa.arm" to "arm"), NativeAbiLists.translatedIsaProps(GuestArch.ARM, true, 37))
+        assertEquals(mapOf("ro.dalvik.vm.isa.arm" to "arm"), NativeAbiLists.translatedIsaProps(GuestArch.ARM, true, 36))
+        assertEquals(emptyMap<String, String>(), NativeAbiLists.translatedIsaProps(GuestArch.ARM, false, 37))
+        assertEquals(emptyMap<String, String>(), NativeAbiLists.translatedIsaProps(GuestArch.ARM, true, 34))
+        assertEquals(emptyMap<String, String>(), NativeAbiLists.translatedIsaProps(GuestArch.X86_64, true, 37))
+    }
 }

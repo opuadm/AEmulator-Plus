@@ -11,6 +11,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.aemu.core.GuestImage
 import app.aemu.core.ImageStore
+import app.aemu.core.VmPaths
+import java.io.File
 import app.aemu.core.VmSettings
 import app.aemu.core.WifiEmu
 import app.aemu.importer.Importer
@@ -82,7 +84,7 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
                 val img = if (names.any { it.endsWith(".aessvm", true) }) raw else raw.copy(settings = raw.settings.copy(gpu = d.gpu, jit = d.jit && !(raw.arch.foreign.let { it && raw.arch != app.aemu.core.GuestArch.ARM }), netProxy = d.netProxy,
                     showNavBar = d.showNavBar, navButtons = d.navButtons, trackball = d.trackball,
                     trackballDpad = d.trackballDpad, trackballStepDp = d.trackballStepDp,
-                    mouseKeyboard = d.mouseKeyboard, keypad = d.keypad, spen = d.spen,
+                    mouse = d.mouse, keyboard = d.keyboard, keypad = d.keypad, spen = d.spen,
                     keepScreenOn = d.keepScreenOn, showLed = d.showLed))
                 if (img != raw) ImageStore.save(ctx, img)
                 _import.value = _import.value.copy(active = false, done = img, step = lctx.getString(R.string.import_ready), progress = 1f)
@@ -168,6 +170,11 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
 
     /** [name] is the new machine name from the settings sheet; null or blank keeps the current one. */
     fun updateSettings(img: GuestImage, s: VmSettings, name: String? = null) {
+        runCatching {
+            val off = File(VmPaths(getApplication(), img.id).bin, "folder-share.off")
+            off.parentFile?.mkdirs()
+            if (s.folderShare) off.delete() else off.writeText("")
+        }
         pushWifi(img, s)
         updateImage(img, s, name)
     }

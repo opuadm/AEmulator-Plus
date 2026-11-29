@@ -588,4 +588,6 @@
     <string name="nav_hide">Slėpti Android mygtukų juostą</string>
     <string name="vs_gl_trace">Registruoti GL kvietimus (klaidų ataskaitoms)</string>
     <string name="vs_gl_trace_sub">Laiko atmintyje paskutinius 16 000 GPU tilto kvietimų su GL klaida ir kiekvieno piešimo būsena ir prideda juos prie žurnalų eksporto kaip gl-trace.txt. Šiek tiek sulėtina piešimą, todėl paprastai palikite išjungtą. Atidarykite blogai piešiamą ekraną, tada eksportuokite žurnalus. Įsigalioja kitą kartą paleidus.</string>
+    <string name="vs_folder_share">Aplanko bendrinimas</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

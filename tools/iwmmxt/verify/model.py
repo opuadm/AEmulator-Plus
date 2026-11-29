@@ -52,3 +52,4 @@ for _ in range(12):
         exp=(sum(ls)+(0 if z else wr[1]))&(2**64-1)
         ok[nm]&= (w[1]==exp)
 for k,v in ok.items(): chk(k,v)
+

@@ -576,4 +576,6 @@
     <string name="nav_hide">Sembunyikan bar butang Android</string>
     <string name="vs_gl_trace">Rakam panggilan GL (untuk laporan pepijat)</string>
     <string name="vs_gl_trace_sub">Menyimpan 16,000 panggilan jambatan GPU terakhir dalam memori bersama ralat GL dan status setiap lukisan, lalu menambahkannya pada eksport log sebagai gl-trace.txt. Melambatkan lukisan sedikit, jadi biasanya biarkan mati. Buka skrin yang dilukis salah kemudian eksport log. Berkuat kuasa pada but seterusnya.</string>
+    <string name="vs_folder_share">Perkongsian folder</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

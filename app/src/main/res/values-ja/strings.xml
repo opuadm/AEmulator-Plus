@@ -576,4 +576,6 @@
     <string name="nav_hide">Android のボタンバーを隠す</string>
     <string name="vs_gl_trace">GL 呼び出しを記録（不具合報告用）</string>
     <string name="vs_gl_trace_sub">GPU ブリッジの直近 16,000 回の呼び出しを、各描画の GL エラーと状態とともにメモリに保持し、ログ出力に gl-trace.txt として追加します。描画が少し遅くなるので通常はオフにしてください。描画がおかしい画面を開いてからログを出力してください。次回起動時に反映されます。</string>
+    <string name="vs_folder_share">フォルダ共有</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

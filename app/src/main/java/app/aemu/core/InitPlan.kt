@@ -431,6 +431,37 @@ object InitPlan {
     }
 
     /**
+     * Added for AEmulator Plus (2026-11-28): a child zygote that system_server starts with ctl.start (Android 17: zygote_next,
+     * the "app zygote" of Chrome's GPU / utility processes, WebView's isolated services and every app with
+     * android:useAppZygote). Its rc entry is disabled / oneshot, so [plan] never lists it and the ctl.start found "no such
+     * service": NativeZygoteProcess.connectToZygote waited out its timeout ("Timed out to start zygote_next", 20 times in a
+     * session) before every one of those processes, on the thread that starts all processes - Chrome's GPU process came up
+     * after the browser's 10 s wait ("Timed out waiting for GPU channel", FATAL) and WebView pages hung.
+     * Only an app_process service named zygote_* is taken from the rc files, as init would start it.
+     */
+    fun childZygote(name: String, root: File): GuestService? {
+        if (!name.startsWith("zygote_")) return null
+        val files = listOf("system/etc/init", "system_ext/etc/init", "system/system_ext/etc/init", "vendor/etc/init", "system/vendor/etc/init")
+            .flatMap { d -> File(root, d).listFiles()?.filter { it.isFile && it.name.endsWith(".rc") }?.sortedBy { it.name } ?: emptyList() }
+        val sv = runCatching { parse(files).services[name] }.getOrNull()
+        // Modified for AEmulator Plus (2026-11-29): the check below used to demand an app_process binary, but on Android 17 zygote_next
+        // is its own native executable (/system/bin/zygote_next, init/zygote_next64.rc), so every ctl.start still found "no such
+        // service" and system_server kept timing out in NativeZygoteProcess.connectToZygote. A zygote_* service is now taken when its
+        // binary is app_process* or a zygote* executable that is in the tree. If the rc entry could not be read at all, the service is
+        // built from the executable of the same name with a socket of that name, as the 17 rc entry declares it.
+        if (sv == null || sv.argv.isEmpty()) {
+            val bin = File(root, "system/bin/$name")
+            if (!bin.isFile) return null
+            return GuestService(name, listOf("/system/bin/$name"), mapOf(name to "0660"), uid = 0, gid = 0, onDemand = true)
+        }
+        val exe = sv.argv.first().substringAfterLast('/')
+        val inTree = File(root, sv.argv.first().removePrefix("/")).isFile || File(root, "system/" + sv.argv.first().removePrefix("/")).isFile
+        if (!exe.startsWith("app_process") && !(exe.startsWith("zygote") && inTree)) return null
+        val sockets = if (sv.sockets.isEmpty() && !exe.startsWith("app_process")) mapOf(name to "0660") else sv.sockets.toMap()
+        return GuestService(sv.name, sv.argv, sockets, uid = 0, gid = 0, onDemand = true)
+    }
+
+    /**
      * The service init would start when servicemanager is asked for a lazy AIDL interface ("interface aidl <name>" in
      * its .rc entry): artd of 14+, which system_server waits for at the first boot, or a skin's own daemon.
      */

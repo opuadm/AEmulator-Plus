@@ -41,7 +41,6 @@ internal fun SimSection(img: GuestImage, s: VmSettings, set: (VmSettings) -> Uni
     val ctx = LocalContext.current
     // mobile data needs an APN of the firmware for the SIM's operator code
     val apns = remember(img.id) { SimCards.apnOperators(VmPaths(ctx, img.id).root) }
-    Text(stringResource(R.string.vs_sim_title), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
     SimFields(stringResource(R.string.vs_sim_present), s.sim, apns) { set(s.copy(sim = it)) }
     Toggle(stringResource(R.string.vs_dual_sim), stringResource(R.string.vs_dual_sim_sub), s.dualSim) { set(s.copy(dualSim = it)) }
     if (s.dualSim) SimFields(stringResource(R.string.vs_sim2_present), s.sim2, apns) { set(s.copy(sim2 = it)) }

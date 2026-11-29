@@ -588,4 +588,6 @@
     <string name="nav_hide">Skryť lištu tlačidiel Androidu</string>
     <string name="vs_gl_trace">Zaznamenávať volania GL (pre hlásenia chýb)</string>
     <string name="vs_gl_trace_sub">Uchováva v pamäti posledných 16 000 volaní mosta GPU vrátane chyby GL a stavu každého vykreslenia a pridáva ich do exportu logu ako gl-trace.txt. Mierne spomaľuje vykresľovanie, preto ho bežne nechajte vypnuté. Otvorte obrazovku, ktorá sa kreslí zle, a potom exportujte logy. Prejaví sa pri nasledujúcom spustení.</string>
+    <string name="vs_folder_share">Zdieľanie priečinka</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

@@ -119,11 +119,13 @@ internal object VmFileOps {
 
     fun list(dir: File): List<VmNode>? {
         val names = dir.list() ?: return null
-        return names.map { n ->
-            val f = File(dir, n)
-            val reg = f.isFile
-            VmNode(f, f.isDirectory, Files.isSymbolicLink(f.toPath()), reg, if (reg) f.length() else 0L, f.lastModified())
-        }
+        return names.map { n -> node(File(dir, n)) }
+    }
+
+    /** One listing row for [f]. */
+    fun node(f: File): VmNode {
+        val reg = f.isFile
+        return VmNode(f, f.isDirectory, Files.isSymbolicLink(f.toPath()), reg, if (reg) f.length() else 0L, f.lastModified())
     }
 
     fun isTextName(name: String): Boolean = name.substringAfterLast('.', "").lowercase(Locale.ROOT) in TEXT_EXT
@@ -282,6 +284,93 @@ internal object VmFileOps {
         val target = File(parent, n)
         if (!absent(target)) localizedError("An item with that name exists", R.string.vmf_exists)
         Files.createDirectory(target.toPath())
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Add and replace: files from the host
+    // ------------------------------------------------------------------------------------------------------------
+
+    /** The image's size on record follows what was written (the same bookkeeping as the import of host files). */
+    private fun refreshSize(ctx: Context, id: String, paths: VmPaths) {
+        val old = ImageStore.get(ctx, id) ?: return
+        ImageStore.save(ctx, old.copy(sizeBytes = ImageStore.du(paths.dir)))
+    }
+
+    private fun moveInto(temp: Path, dest: Path, replace: Boolean = false) {
+        try { Files.move(temp, dest, StandardCopyOption.ATOMIC_MOVE) }
+        catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+            if (replace) Files.move(temp, dest, StandardCopyOption.REPLACE_EXISTING) else Files.move(temp, dest)
+        }
+    }
+
+    private fun copyFromHost(ctx: Context, uri: Uri, temp: Path) {
+        val input = ctx.contentResolver.openInputStream(uri) ?: throw IOException("Cannot open the picked file")
+        input.use { source -> temp.toFile().outputStream().use { out -> source.copyTo(out, 65536) } }
+    }
+
+    /**
+     * Adds the picked host files to [destDir] (a folder of this VM) as new files, mode 0644. A name that is taken gets
+     * "name (2).ext": nothing existing is overwritten here (see [replaceFromHost]). A failure removes what this call made.
+     */
+    fun addFromHost(ctx: Context, id: String, uris: List<Uri>, destDir: File, progress: (String) -> Unit): Int = exclusive(ctx) {
+        require(uris.isNotEmpty()) { "No files selected" }
+        val paths = VmPaths(ctx, id)
+        val vm = paths.dir.canonicalFile
+        if (!dirInside(vm, destDir) || !destDir.isDirectory) localizedError("Not part of the VM's own files", R.string.vmf_readonly)
+        openUp(destDir)
+        val created = ArrayList<File>()
+        try {
+            for (uri in uris) {
+                val name = VmHostFileImport.displayName(ctx, uri)
+                if (!validName(name)) localizedError("That name is not allowed", R.string.vmf_bad_name)
+                progress(name)
+                val dest = uniqueIn(destDir, name)
+                val temp = Files.createTempFile(destDir.toPath(), ".aemu-add-", ".tmp")
+                try {
+                    copyFromHost(ctx, uri, temp)
+                    Os.chmod(temp.toString(), 0x1a4)
+                    moveInto(temp, dest.toPath())
+                    created += dest
+                } finally { Files.deleteIfExists(temp) }
+            }
+            refreshSize(ctx, id, paths)
+            created.size
+        } catch (t: Throwable) {
+            created.asReversed().forEach { runCatching { Files.deleteIfExists(it.toPath()) } }
+            throw t
+        }
+    }
+
+    /**
+     * Replaces the content of [target], a regular file of this VM, with the picked host file. Mode and guest owner are kept (the
+     * new file is a new inode, so its row in the ownership table moves along). The old file stays until the new one is complete.
+     */
+    fun replaceFromHost(ctx: Context, id: String, target: File, uri: Uri, progress: (String) -> Unit): Unit = exclusive(ctx) {
+        val paths = VmPaths(ctx, id)
+        val vm = paths.dir.canonicalFile
+        requireMutable(vm, target)
+        val attrs = Files.readAttributes(target.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+        if (!attrs.isRegularFile) localizedError("Only a regular file can be replaced", R.string.vmf_replace_not_file)
+        val dir = target.absoluteFile.parentFile ?: localizedError("No parent folder", R.string.vmf_bad_name)
+        openUp(dir)
+        progress(target.name)
+        val mode = Os.lstat(target.path).st_mode and 0xfff
+        val oldKey = key(target)
+        val owner = loadOwners(paths)[oldKey]
+        val temp = Files.createTempFile(dir.toPath(), ".aemu-replace-", ".tmp")
+        try {
+            copyFromHost(ctx, uri, temp)
+            Os.chmod(temp.toString(), mode)
+            // like a delete: the old inode's row goes before the inode can be recycled; it comes back if the swap fails
+            pruneOwners(paths, setOf(oldKey))
+            try { moveInto(temp, target.toPath(), replace = true) }
+            catch (t: Throwable) {
+                if (owner != null) paths.owners.appendText(oldKey + " " + owner.first + " " + owner.second + "\n")
+                throw t
+            }
+            if (owner != null) paths.owners.appendText(key(target) + " " + owner.first + " " + owner.second + "\n")
+        } finally { Files.deleteIfExists(temp) }
+        refreshSize(ctx, id, paths)
     }
 
     // ------------------------------------------------------------------------------------------------------------

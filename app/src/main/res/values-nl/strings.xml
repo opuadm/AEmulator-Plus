@@ -585,4 +585,6 @@
     <string name="nav_hide">Android-knoppenbalk verbergen</string>
     <string name="vs_gl_trace">GL-aanroepen opnemen (voor foutmeldingen)</string>
     <string name="vs_gl_trace_sub">Houdt de laatste 16.000 aanroepen van de GPU-brug met de GL-fout en de status van elke tekening in het geheugen en voegt ze als gl-trace.txt toe aan de log-export. Vertraagt het tekenen licht, dus laat het meestal uit. Open het scherm dat verkeerd tekent en exporteer daarna de logs. Geldt bij de volgende start.</string>
+    <string name="vs_folder_share">Map delen</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

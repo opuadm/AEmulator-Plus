@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="setting_btn_export">Export…</string>
+    <string name="setting_btn_import">Import…</string>
+    <string name="setting_btn_browse">Browse…</string>
+    <string name="setting_btn_reset">Reset…</string>
+    <string name="vm_export_sub">Save this VM as an .aessvm file you can back up or move to another device. You choose whether to include the system, the VM settings and the user data.</string>
+    <string name="vm_import_settings_sub">Load the VM settings from an .aessvm file into this VM. The firmware and data of this VM are not changed.</string>
+    <string name="vmf_browse_sub">Look through the files inside this VM. Copy them to your device, add files from it, and create, rename or delete files and folders.</string>
+    <string name="vm_reset_sub">Permanently deletes guest apps, accounts, settings and internal data (/data and /cache). Firmware, VM settings and the shared SD-card folder are kept. Shut down the VM first.</string>
+</resources>

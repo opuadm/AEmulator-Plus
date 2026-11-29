@@ -576,4 +576,6 @@
     <string name="nav_hide">ซ่อนแถบปุ่มของแอนดรอยด์</string>
     <string name="vs_gl_trace">บันทึกการเรียก GL (สำหรับรายงานบั๊ก)</string>
     <string name="vs_gl_trace_sub">เก็บการเรียกบริดจ์ GPU 16,000 ครั้งล่าสุดพร้อมข้อผิดพลาด GL และสถานะของการวาดแต่ละครั้งไว้ในหน่วยความจำ แล้วเพิ่มลงในการส่งออกบันทึกเป็น gl-trace.txt ทำให้วาดช้าลงเล็กน้อย จึงปกติควรปิดไว้ เปิดหน้าจอที่วาดผิด แล้วส่งออกบันทึก มีผลเมื่อเริ่มครั้งถัดไป</string>
+    <string name="vs_folder_share">แชร์โฟลเดอร์</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

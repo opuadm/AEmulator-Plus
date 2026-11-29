@@ -130,6 +130,11 @@ public final class FirmwareToolset {
      * so what nobody needs is left in the container). It gets the partition's base name ("system_ext", "super", "vendor").
      */
     public static List<Artifact> extract(File input, File work, java.util.function.Predicate<String> want, Consumer<String> log) throws Exception {
+        return extract(input, work, want, () -> false, log);
+    }
+
+    public static List<Artifact> extract(File input, File work, java.util.function.Predicate<String> want,
+                                        java.util.function.BooleanSupplier cancelled, Consumer<String> log) throws Exception {
         if (!work.exists() && !work.mkdirs()) throw new IOException("cannot create work directory");
         String kind = detect(input);
         switch (kind) {
@@ -158,7 +163,7 @@ public final class FirmwareToolset {
             case "OPS": return Ops.extract(input, work, log);
             case "PKG": return Pkg.extract(input, work, log);
             case "OTA_DAT_BR": return Collections.singletonList(new Artifact(OtaDatBr.extract(input, work, log), Role.SYSTEM));
-            case "OTA_PAYLOAD": return PayloadExtractor.extract(input, work, log);
+            case "OTA_PAYLOAD": return PayloadExtractor.extract(input, work, cancelled, log);
             default: return Collections.emptyList();
         }
     }
@@ -170,6 +175,11 @@ public final class FirmwareToolset {
     /** Like [extractWindow], but only the partitions [only] accepts (by name without slot suffix) are unpacked. */
     public static List<Artifact> extractWindow(FileChannel ch, long base, long size, File work, java.util.function.Predicate<String> only, Consumer<String> log) throws Exception {
         return PayloadExtractor.extractWindow(ch, base, size, work, only, log);
+    }
+
+    public static List<Artifact> extractWindow(FileChannel ch, long base, long size, File work, java.util.function.Predicate<String> only,
+                                               java.util.function.BooleanSupplier cancelled, Consumer<String> log) throws Exception {
+        return PayloadExtractor.extractWindow(ch, base, size, work, only, cancelled, log);
     }
 
     /** True for an old LG KDZ (RC4-encrypted CAB). {@code head} is the start of the file, {@code size} its full length. */
@@ -1480,18 +1490,30 @@ public final class FirmwareToolset {
             public void close() throws IOException { if (owned) ch.close(); }
         }
         static List<Artifact> extract(File f, File work, Consumer<String> log) throws Exception {
-            return extract(() -> new ChannelSeek(new FileInputStream(f).getChannel(), 0, f.length(), true), work, log);
+            return extract(f, work, () -> false, log);
+        }
+        static List<Artifact> extract(File f, File work, java.util.function.BooleanSupplier cancelled, Consumer<String> log) throws Exception {
+            return extract(() -> new ChannelSeek(new FileInputStream(f).getChannel(), 0, f.length(), true), work, null, cancelled, log);
         }
         static List<Artifact> extractWindow(FileChannel ch, long base, long size, File work, Consumer<String> log) throws Exception {
             return extract(() -> new ChannelSeek(ch, base, base + size, false), work, null, log);
         }
         static List<Artifact> extractWindow(FileChannel ch, long base, long size, File work, java.util.function.Predicate<String> only, Consumer<String> log) throws Exception {
-            return extract(() -> new ChannelSeek(ch, base, base + size, false), work, only, log);
+            return extract(() -> new ChannelSeek(ch, base, base + size, false), work, only, () -> false, log);
+        }
+        static List<Artifact> extractWindow(FileChannel ch, long base, long size, File work, java.util.function.Predicate<String> only,
+                                            java.util.function.BooleanSupplier cancelled, Consumer<String> log) throws Exception {
+            return extract(() -> new ChannelSeek(ch, base, base + size, false), work, only, cancelled, log);
         }
         static List<Artifact> extract(SeekSource src, File work, Consumer<String> log) throws Exception {
-            return extract(src, work, null, log);
+            return extract(src, work, null, () -> false, log);
         }
         static List<Artifact> extract(SeekSource src, File work, java.util.function.Predicate<String> only, Consumer<String> log) throws Exception {
+            return extract(src, work, only, () -> false, log);
+        }
+        static List<Artifact> extract(SeekSource src, File work, java.util.function.Predicate<String> only,
+                                     java.util.function.BooleanSupplier cancelled, Consumer<String> log) throws Exception {
+            checkCancelled(cancelled);
             try (Seek r = src.open()) {
                 byte[] magic = new byte[4]; r.readFully(magic, 0, 4);
                 if (!starts(magic, "CrAU")) throw new IOException("not payload.bin");
@@ -1525,7 +1547,7 @@ public final class FirmwareToolset {
                     jobs.put(p, dst);
                     images.put(stem, dst);
                 }
-                unpackAll(src, dataBase, blockSize, jobs, log);
+                unpackAll(src, dataBase, blockSize, jobs, cancelled, log);
                 // Retrofit dynamic partitions (Android 10 OTA with ota-retrofit-dynamic-partitions=yes): the payload's "system",
                 // "vendor" and "product" are the block devices of a virtual super partition, not file systems. The liblp metadata
                 // sits 4 KiB into the first of them and says where each logical partition (system, vendor, product ...) lies,
@@ -1542,7 +1564,7 @@ public final class FirmwareToolset {
                             File dst = createImage(out, dp);
                             LinkedHashMap<Partition, File> one = new LinkedHashMap<>();
                             one.put(dp, dst);
-                            unpackAll(src, dataBase, blockSize, one, log);
+                            unpackAll(src, dataBase, blockSize, one, cancelled, log);
                             images.put(ds, dst);
                         }
                     }
@@ -1571,14 +1593,17 @@ public final class FirmwareToolset {
             }
             return dst;
         }
-        static void unpackAll(SeekSource src, long dataBase, long blockSize, LinkedHashMap<Partition, File> jobs, Consumer<String> log) throws Exception {
+        static void unpackAll(SeekSource src, long dataBase, long blockSize, LinkedHashMap<Partition, File> jobs,
+                              java.util.function.BooleanSupplier cancelled, Consumer<String> log) throws Exception {
+            checkCancelled(cancelled);
             int cpus = Runtime.getRuntime().availableProcessors();
-            int threads = Math.max(1, Math.min(4, cpus - 1));
+            int threads = Math.max(1, Math.min(6, cpus - 1));
             long ops = 0;
             for (Map.Entry<Partition, File> en : jobs.entrySet()) ops += en.getKey().ops.size();
             if (threads <= 1 || ops < 24) {
                 for (Map.Entry<Partition, File> en : jobs.entrySet()) {
-                    try (Seek s = src.open()) { unpackImage(s, dataBase, blockSize, en.getValue(), en.getKey(), log); }
+                    checkCancelled(cancelled);
+                    try (Seek s = src.open()) { unpackImage(s, dataBase, blockSize, en.getValue(), en.getKey(), cancelled, log); }
                 }
                 return;
             }
@@ -1596,7 +1621,10 @@ public final class FirmwareToolset {
                         tasks.add(() -> {
                             if (fail.get() != null) return null;
                             try (Seek s = src.open(); RandomAccessFile w = new RandomAccessFile(dst, "rw")) {
-                                for (int k = from; k < to; k++) applyOperation(s, dataBase, blockSize, w, p.ops.get(k), log);
+                                for (int k = from; k < to; k++) {
+                                    checkCancelled(cancelled);
+                                    applyOperation(s, dataBase, blockSize, w, p.ops.get(k), cancelled, log);
+                                }
                             } catch (Exception e) { fail.compareAndSet(null, e); }
                             return null;
                         });
@@ -1605,11 +1633,16 @@ public final class FirmwareToolset {
                 pool.invokeAll(tasks);
                 Exception f = fail.get();
                 if (f != null) throw f;
+                checkCancelled(cancelled);
             } finally { pool.shutdown(); }
         }
-        static void unpackImage(Seek r, long dataBase, long blockSize, File dst, Partition p, Consumer<String> log) throws Exception {
+        static void unpackImage(Seek r, long dataBase, long blockSize, File dst, Partition p,
+                                java.util.function.BooleanSupplier cancelled, Consumer<String> log) throws Exception {
             try (RandomAccessFile w = new RandomAccessFile(dst, "rw")) {
-                for (Operation op : p.ops) applyOperation(r, dataBase, blockSize, w, op, log);
+                for (Operation op : p.ops) {
+                    checkCancelled(cancelled);
+                    applyOperation(r, dataBase, blockSize, w, op, cancelled, log);
+                }
             }
         }
         /** Partition name without slot suffix, lower case. */
@@ -1649,14 +1682,18 @@ public final class FirmwareToolset {
         static PartitionInfo parsePartitionInfo(byte[] b)throws IOException{ProtoReader pr=new ProtoReader(b);PartitionInfo x=new PartitionInfo();while(pr.has()){int f=pr.field(),wt=pr.wire();if(f==1&&wt==0)x.size=pr.varint();else pr.skip(wt);}return x;}
         static Operation parseOperation(byte[] b)throws IOException{ProtoReader pr=new ProtoReader(b);Operation o=new Operation();while(pr.has()){int f=pr.field(),wt=pr.wire();switch(f){case 1:if(wt==0)o.type=(int)pr.varint();else pr.skip(wt);break;case 2:if(wt==0)o.dataOffset=pr.varint();else pr.skip(wt);break;case 3:if(wt==0)o.dataLength=pr.varint();else pr.skip(wt);break;case 6:if(wt==2)o.dst.add(parseExtent(pr.bytes()));else pr.skip(wt);break;case 7:if(wt==0)o.dstBytes=pr.varint();else pr.skip(wt);break;default:pr.skip(wt);}}if(o.dstBytes==0)for(Extent e:o.dst)o.dstBytes=Math.max(o.dstBytes,(e.start+e.num)*4096L);return o;}
         static Extent parseExtent(byte[] b)throws IOException{ProtoReader p=new ProtoReader(b);Extent e=new Extent();while(p.has()){int f=p.field(),wt=p.wire();if(f==1&&wt==0)e.start=p.varint();else if(f==2&&wt==0)e.num=p.varint();else p.skip(wt);}return e;}
-        static void applyOperation(Seek r,long base,long bs,RandomAccessFile out,Operation o,Consumer<String>log)throws Exception{
-            if(o.type==6||o.type==7){for(Extent e:o.dst){long end=(e.start+e.num)*bs;if(out.length()<end)out.setLength(end);out.seek(end);}return;}
+        static void applyOperation(Seek r,long base,long bs,RandomAccessFile out,Operation o,
+                                   java.util.function.BooleanSupplier cancelled,Consumer<String>log)throws Exception{
+            checkCancelled(cancelled);
+            if(o.type==6||o.type==7){for(Extent e:o.dst){checkCancelled(cancelled);long end=(e.start+e.num)*bs;if(out.length()<end)out.setLength(end);out.seek(end);}return;}
             if(o.type!=0&&o.type!=1&&o.type!=8)throw new IOException("payload operation "+o.type+" requires source/delta support");
-            InputStream in;
-            if(o.type==0){r.seek(base+o.dataOffset);in=new InputStream(){long rem=o.dataLength;public int read(){return -1;}public int read(byte[]b,int off,int len)throws IOException{if(rem<=0)return -1;int k=(int)Math.min(rem,len);r.readFully(b,off,k);rem-=k;return k;}};}
-            else {if(o.dataLength>Integer.MAX_VALUE)throw new IOException("compressed payload op too large");r.seek(base+o.dataOffset);byte[]enc=new byte[(int)o.dataLength];r.readFully(enc,0,enc.length);in=o.type==1?ArcStreams.bzip2(new ByteArrayInputStream(enc)):ArcStreams.xz(new ByteArrayInputStream(enc));}
-            try(in){byte[]buf=new byte[1<<20];for(Extent e:o.dst){long rem=e.num*bs;out.seek(e.start*bs);while(rem>0){int k=(int)Math.min(rem,buf.length);int got=readUpTo(in,buf,k);if(got<k)Arrays.fill(buf,got,k,(byte)0);out.write(buf,0,k);rem-=k;}}}
+            r.seek(base+o.dataOffset);
+            InputStream encoded=new InputStream(){long rem=o.dataLength;final byte[]one=new byte[1];public int read()throws IOException{int n=read(one,0,1);return n<0?-1:one[0]&255;}public int read(byte[]b,int off,int len)throws IOException{checkCancelled(cancelled);if(len==0)return 0;if(rem<=0)return -1;int k=(int)Math.min(rem,len);r.readFully(b,off,k);rem-=k;return k;}};
+            InputStream in=o.type==0?encoded:o.type==1?ArcStreams.bzip2(encoded):ArcStreams.xz(encoded);
+            try(in){byte[]buf=new byte[1<<20];for(Extent e:o.dst){checkCancelled(cancelled);long rem=e.num*bs;out.seek(e.start*bs);while(rem>0){checkCancelled(cancelled);int k=(int)Math.min(rem,buf.length);int got=readUpTo(in,buf,k,cancelled);if(got<k)Arrays.fill(buf,got,k,(byte)0);out.write(buf,0,k);rem-=k;}}}
         }
+        static void checkCancelled(java.util.function.BooleanSupplier cancelled)throws IOException{if(cancelled.getAsBoolean())throw new IOException("cancelled");}
+        static int readUpTo(InputStream in,byte[]b,int n,java.util.function.BooleanSupplier cancelled)throws IOException{int o=0,empty=0;while(o<n){checkCancelled(cancelled);int k=in.read(b,o,n-o);if(k<0)break;if(k==0){if(++empty>1024)throw new IOException("payload stream stopped producing data");continue;}empty=0;o+=k;}return o;}
         static long readBe64(Seek r)throws IOException{return ((long)readBe32(r)<<32)|(readBe32(r)&0xffffffffL);}
         static long readBe32(Seek r)throws IOException{byte[]b=new byte[4];r.readFully(b,0,4);return (((b[0]&255)<<24)|((b[1]&255)<<16)|((b[2]&255)<<8)|(b[3]&255))&0xffffffffL;}
         static void copyAt(RandomAccessFile r,long pos,RandomAccessFile w,long n)throws IOException{r.seek(pos);byte[]b=new byte[1<<20];while(n>0){int k=(int)Math.min(n,b.length);r.readFully(b,0,k);w.write(b,0,k);n-=k;}}

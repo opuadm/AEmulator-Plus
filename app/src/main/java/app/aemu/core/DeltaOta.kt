@@ -46,12 +46,9 @@ class OtaMetadata(
 }
 
 /**
- * Applies an OTA zip, as made by ota_from_target_files, on top of one VM's /system tree. An incremental (delta) OTA is
- * checked against the build the VM is at; a FULL OTA (no pre-build) replaces the system whatever build it holds: only its
- * device is checked. A full file-based OTA (package_extract_dir + format) is applied as the same list of extracted files,
- * links and permissions, and what the new files do not replace is removed ([staleFiles]); a full block OTA (system.new.dat
- * with no patch data) is written onto an empty image ([blockUpdateFull]); a full A/B payload goes through [payloadSync].
- * The steps below are those of the incremental case:
+ * Applies an OTA zip, as made by ota_from_target_files, to one VM. A FULL OTA (no pre-build in its metadata) does not depend on
+ * what the VM holds: its updater-script is not read, the package goes through the importer and the result replaces the
+ * VM's system side, keeping the data ([installFull]). An incremental (delta) OTA is applied on top of the VM's /system tree:
  *  1. the zip's metadata (pre-build / pre-device / post-timestamp) is compared with the VM's system/build.prop;
  *  2. every file the updater-script patches is checked against the SHA-1 the script expects (no change is made
  *     unless all of them match, like apply_patch_check);
@@ -136,6 +133,8 @@ object DeltaOta {
                 ZipFile(tmp).use { z -> readMetadata(z).let { withTarget(z, it) } }
             } catch (e: java.util.zip.ZipException) { throw OtaException("not a zip file", R.string.ota_not_a_zip_file) }
             val v = verifyBuild(props, meta)
+            // a full OTA is imported whole: no script to read, no old image to find
+            if (meta.full) return Prepared(tmp, meta, v.current, meta.postBuild ?: "?", false, null)
             var payload: PayloadInfo? = null
             ZipFile(tmp).use { z ->
                 val script = scriptText(z).orEmpty()
@@ -144,12 +143,9 @@ object DeltaOta {
                     val devs = BLOCK_UPDATE.findAll(script).map { it.groupValues[1] }.toList()
                     // a device that is no known partition is the system when it is the only update (see parsePlan)
                     val parts = if (devs.isEmpty()) listOf("system") else devs.mapNotNull { blockPartition(it) ?: if (devs.size == 1) "system" else null }
-                    // a full block OTA writes the whole image: there is no old image to rebuild
-                    if (!meta.full) for (part in parts.distinct()) if (!hasBase(paths, part)) throw OtaException(noLayout(part))
+                    for (part in parts.distinct()) if (!hasBase(paths, part)) throw OtaException(noLayout(part))
                 }
             }
-            if (meta.full && payload?.manifest?.incremental == true)
-                throw OtaException("this OTA's update does not say which build it is for", R.string.ota_this_ota_s_update_script_does)
             return Prepared(tmp, meta, v.current, meta.postBuild ?: "?", v.partial, payload)
         } catch (t: Throwable) {
             tmp.delete()
@@ -159,7 +155,7 @@ object DeltaOta {
 
     /**
      * A full file-based OTA carries the new /system: its build.prop says which build and when. (A block or A/B one is only known
-     * once the image is written, so its target stays "?".)
+     * once it is imported, so its target stays "?".)
      */
     private fun withTarget(zip: ZipFile, m: OtaMetadata): OtaMetadata {
         if (!m.full || (m.postBuild != null && m.postTimestamp != null)) return m
@@ -478,8 +474,6 @@ object DeltaOta {
         val bootFull: String? = null,
         /** rename(from, to), in script order */
         val renames: List<Pair<String, String>> = emptyList(),
-        /** format() of a partition (a full file-based OTA): "/system", "/vendor"... start empty */
-        val wipes: List<String> = emptyList(),
     ) {
         val block: BlockStep? get() = blocks.firstOrNull()
     }
@@ -498,7 +492,7 @@ object DeltaOta {
     private val APPLY_V1_ANY = Regex("""\bapply_patch_v1\s*\(""")
     private val APPLY_V1_PAIR = Regex("""([0-9a-fA-F]{40})\s*,\s*"([^"]+)"""")
     // raw writes of radio / modem / bootloader partitions (the Droid's "mbm", the CDMA baseband); the boot partition is not among them
-    private val RAW_OTHER = Regex("""\bwrite_raw_image\s*\(\s*$Q\s*,\s*"(?!(?:[^"]*/)?boot(?:_[ab])?")[^"]*"\s*\)""")
+    private val RAW_OTHER = Regex("""\bwrite_raw_image\s*\(\s*$Q\s*,\s*"(?!boot")[^"]*"\s*\)""")
     private val BASEBAND = Regex("""\b[A-Za-z0-9_]+\.update_cdma_bp\s*\(\s*$Q\s*,\s*$Q\s*\)""")
     // HTC (Nexus One / Desire, Android 2.x): assert(htc.install_radio(package_extract_file("radio.img"), 480, 800, 16,
     // package_extract_file("install.565"), package_extract_file("error.565"))); flashes the baseband and shows its progress
@@ -533,13 +527,6 @@ object DeltaOta {
         "whose system layout (ext4) or stock image (SquashFS) it recorded while the firmware was imported; this VM has " +
         "neither (it was imported before this was supported, imported from something other than a full block OTA, or its " +
         "system was changed by a file-based OTA). Import the stock firmware again."
-
-    // format("ext4", "EMMC", "/dev/block/.../system", "0", "/system"): a full file-based OTA starts from an empty partition
-    private val FORMAT_PART = Regex("""\bformat\s*\(\s*$Q\s*,\s*$Q\s*,\s*$Q\s*,\s*$Q\s*,\s*"/(system|vendor|product|system_ext|odm)"\s*\)\s*;""")
-    // write_raw_image("/tmp/boot.img", "boot") after package_extract_file("boot.img", "/tmp/boot.img"): the boot image of a full OTA
-    private val BOOT_RAW = Regex("""\bwrite_raw_image\s*\(\s*"(/tmp/[^"]+)"\s*,\s*"(?:[^"]*/)?boot(?:_[ab])?"\s*\)""")
-    // ifelse(is_mounted("/system"), unmount("/system")); at the head of Android 6+ scripts
-    private val IFELSE_UNMOUNT = Regex("""\bifelse\s*\(\s*is_mounted\s*\(\s*$Q\s*\)\s*,\s*unmount\s*\(\s*$Q\s*\)\s*\)\s*;""")
 
     private val BOOTLOADER = Regex("""\bifelse\s*\(\s*msm\.boot_update\s*\(\s*"[a-z]+"\s*\)\s*,\s*\((?:\s*package_extract_file\s*\($Q\s*,\s*$Q\s*\)\s*;)*\s*\)\s*,\s*""\s*\)\s*;""")
     private val BOOTLOADER_END = Regex("""\bmsm\.boot_update\s*\(\s*"finalize"\s*\)\s*;""")
@@ -621,9 +608,7 @@ object DeltaOta {
         val rawImages = RAW_OTHER.findAll(afterGate).count() + BASEBAND.findAll(afterGate).count() +
             INSTALL_RADIO.findAll(afterGate).count() + EdifyCompat.skippedFirmware(afterGate)
         val formatsMetadata = METADATA_FORMAT.containsMatchIn(afterGate)
-        val wipes = FORMAT_PART.findAll(afterGate).map { "/" + it.groupValues[1] }.distinct().toList()
-        val bootTmp = BOOT_RAW.find(afterGate)?.groupValues?.get(1)
-        val text = afterGate.replace(FORMAT_PART, "").replace(BOOT_RAW, "").replace(IFELSE_UNMOUNT, "").replace(BOOTLOADER, "").replace(BOOTLOADER_END, "").replace(BOOTLOADER_IF, "")
+        val text = afterGate.replace(BOOTLOADER, "").replace(BOOTLOADER_END, "").replace(BOOTLOADER_IF, "")
             .replace(RAW_OTHER, "").replace(BASEBAND, "").replace(INSTALL_RADIO, "").replace(BOOTLOADER_ENV, "").replace(METADATA_FORMAT, "")
         val devImages = RAW_DEV_EXTRACT.findAll(text).count()
         val bare = text.replace(Regex(Q), "\"\"")
@@ -724,12 +709,8 @@ object DeltaOta {
         if (rm.any { it.groupValues[1] !in partOf }) throw OtaException("the updater-script checks block ranges but does not update them", R.string.ota_the_updater_script_checks_block_ranges)
         val rangeChecks = gates.map { it.check } + rm.map { RangeCheck(it.groupValues[1], it.groupValues[2], it.groupValues[3].lowercase(), it.range.first > updateAt.getValue(it.groupValues[1])) }
         for (c in rangeChecks) c.partition = partOf[c.device] ?: throw OtaException("the updater-script checks block ranges but does not update them", R.string.ota_the_updater_script_checks_block_ranges)
-        val bootEntry = bootTmp?.let { tmp ->
-            Regex("\\bpackage_extract_file\\s*\\(\\s*\"([^\"]+)\"\\s*,\\s*\"" + Regex.escape(tmp) + "\"\\s*\\)").find(afterGate)?.groupValues?.get(1)
-                ?: "boot.img".takeIf { zip.getEntry(it) != null }
-        }
-        val bootFull = statements(text, "boot_image").firstOrNull()?.firstOrNull() ?: bootEntry
-        return Plan(steps, boot, deletes, extracts, links, rules, verifies, blocks, rangeChecks, others, notes, bootFull, renames, wipes)
+        val bootFull = statements(text, "boot_image").firstOrNull()?.firstOrNull()
+        return Plan(steps, boot, deletes, extracts, links, rules, verifies, blocks, rangeChecks, others, notes, bootFull, renames)
     }
 
     /**
@@ -1262,8 +1243,8 @@ object DeltaOta {
      * Everything of a block-based OTA that can be done without touching the VM: rebuilds the stock image, checks it,
      * runs the transfer list on it, and works out which files, links and folders of the tree have to change.
      */
-    private fun blockUpdates(paths: VmPaths, zip: ZipFile, plan: Plan, staging: File, progress: (Msg) -> Unit, full: Boolean = false): List<BlockSync> =
-        plan.blocks.map { if (full) blockUpdateFull(paths, zip, plan, it, staging, progress) else blockUpdate(paths, zip, plan, it, staging, progress) }
+    private fun blockUpdates(paths: VmPaths, zip: ZipFile, plan: Plan, staging: File, progress: (Msg) -> Unit): List<BlockSync> =
+        plan.blocks.map { blockUpdate(paths, zip, plan, it, staging, progress) }
 
     private fun blockUpdate(paths: VmPaths, zip: ZipFile, plan: Plan, step: BlockStep, staging: File, progress: (Msg) -> Unit): BlockSync =
         when {
@@ -1409,131 +1390,6 @@ object DeltaOta {
         for (f in old.files.keys) if (f !in present) deletes.add("/${old.prefix}$f" to false)
         for (l in old.links.keys) if (l !in present) deletes.add("/${old.prefix}$l" to false)
         return BlockSync(step.partition, staged, deletes, links, dirs, newLayout, lf, patched, added, kept)
-    }
-
-    /**
-     * Things the app itself keeps in the guest tree (".aemu-parked", "aemu-setup.jar", "libaemuxattr.so"...): a full OTA's clean-up
-     * leaves them, TreeFixer makes them again at the next start where they are out of date.
-     */
-    private val FULL_COMMANDS = setOf("new", "zero", "erase", "free")
-
-    private fun appOwned(rel: String): Boolean = rel.split('/').any { it.startsWith(".") || it.lowercase().contains("aemu") }
-
-    /**
-     * The files and links under [top] that a full OTA does not bring (a format() or a whole new image leaves only what the OTA
-     * writes): everything not in [keep] (absolute paths in the tree) except [appOwned] files. Links are not followed.
-     */
-    private fun staleFiles(root: File, top: File, keep: Set<String>): List<File> {
-        val out = ArrayList<File>()
-        fun walk(d: File) {
-            for (f in d.listFiles() ?: return) {
-                val st = runCatching { Os.lstat(f.path) }.getOrNull() ?: continue
-                if (appOwned(f.path.removePrefix(root.path).trimStart('/'))) continue
-                if (OsConstants.S_ISDIR(st.st_mode)) walk(f) else if (f.path !in keep) out.add(f)
-            }
-        }
-        val st = runCatching { Os.lstat(top.path) }.getOrNull() ?: return out
-        if (OsConstants.S_ISDIR(st.st_mode)) walk(top)
-        return out
-    }
-
-    /** Where a partition lies in the tree when no layout of it was recorded: "system/", "vendor/", "system/product/"... or "" for a system-as-root image. */
-    private fun fullPrefix(paths: VmPaths, partition: String, asRoot: Boolean): String = when (partition) {
-        "system" -> if (asRoot) "" else "system/"
-        "vendor", "odm" -> "$partition/"
-        else -> if (File(paths.root, partition).list()?.isNotEmpty() == true) "$partition/" else "system/$partition/"
-    }
-
-    /**
-     * A FULL block OTA: system.new.dat writes every block of the partition, the old image is not read. The transfer list is
-     * run on an empty image and the tree is brought in line with the result:
-     *  - with a recorded layout of the partition, files the new image shares with it are left alone (the app's edits stay) and
-     *    what the image dropped goes, as for an incremental OTA;
-     *  - without one, a file whose bytes are those of the image is left, any other is replaced, links that differ are made
-     *    again, and the files of the partition that the image does not have are removed ([staleFiles]).
-     * The new image's layout is recorded, so that incremental OTAs of the new build can follow.
-     */
-    private fun blockUpdateFull(paths: VmPaths, zip: ZipFile, plan: Plan, step: BlockStep, staging: File, progress: (Msg) -> Unit): BlockSync {
-        val lf = SystemLayout.file(paths.dir, step.partition)
-        val old: SystemLayout? = if (lf.isFile) runCatching { SystemLayout.load(lf) }.getOrNull() else null
-        val prog = BlockOta.parse(readEntry(zip, step.transfer).toString(Charsets.UTF_8))
-        // a full OTA only writes: a command that reads blocks of the old image makes this an incremental one
-        if (prog.commands.any { it[0] !in FULL_COMMANDS })
-            throw OtaException("this OTA's transfer list reads the old ${step.partition} image: it is an incremental OTA, which needs the build it was made for")
-        val need = 2L * BlockOta.imageBlocks(prog) * BlockOta.BLOCK + (96L shl 20)
-        if (paths.dir.usableSpace < need) throw OtaException("not enough free space: ${need shr 20} MB are needed", R.string.ota_not_enough_free_space_mb_are, need shr 20)
-
-        val image = File(staging, "${step.partition}.img")
-        progress(Msg("Writing the new ${step.partition} image", 0))
-        runTransfer(zip, step, prog, image, staging, progress)
-        for (c in plan.rangeChecks) if (c.after && c.partition == step.partition) checkRange(image, c)
-
-        progress(Msg("Reading the new ${step.partition} image", 0))
-        val newLayout = File(staging, SystemLayout.nameOf(step.partition) + ".new")
-        val staged = ArrayList<Staged>()
-        val links = ArrayList<Pair<String, String>>()
-        val dirs = ArrayList<String>()
-        val present = HashSet<String>()
-        val keep = HashSet<String>()
-        var patched = 0
-        var added = 0
-        var n = 0
-        var prefix = ""
-        FileChannel.open(image.toPath(), StandardOpenOption.READ).use { ch ->
-            val src = ChannelSource(ch)
-            if (!Ext4Reader.probe(src)) throw OtaException("the new ${step.partition} image is not an ext4 filesystem (SquashFS and EROFS images of a full block OTA are not supported yet). Nothing was changed.")
-            val fs = Ext4Reader(src)
-            val asRoot = old?.let { it.prefix.isEmpty() } ?: (step.partition == "system" && AbLayout.isSystemAsRoot(fs))
-            prefix = old?.prefix ?: fullPrefix(paths, step.partition, asRoot)
-            val cap = SystemLayout.Capture(fs, src, prefix)
-            val gpre = "/$prefix"
-            fs.walk { path, node ->
-                if (prefix.isEmpty() && AbLayout.skipRootEntry(path, node.isFile, node.isLink)) return@walk
-                present.add(path)
-                val gp = "$gpre$path"
-                if (node.isDir) {
-                    cap.dir(path, node.perm)
-                    if (if (old != null) path !in old.dirs else !guestFile(paths, gp).isDirectory) dirs.add(gp)
-                } else if (node.isLink) {
-                    val t = fs.linkTarget(node)
-                    cap.link(path, t)
-                    keep.add(File(paths.root, prefix + path).path)
-                    if (t.isNotEmpty() && (if (old != null) old.links[path] != t else runCatching { Os.readlink(guestFile(paths, gp).path) }.getOrNull() != t)) links.add(t to gp)
-                } else if (node.isFile) {
-                    val md = MessageDigest.getInstance("SHA-1")
-                    val tmp = File(staging, "${step.partition}-b${n++}")
-                    tmp.outputStream().buffered(1 shl 20).use { o -> fs.copy(node, DigestOutputStream(o, md)) }
-                    val digest = md.digest()
-                    val hex = SystemLayout.hex(digest)
-                    cap.file(path, node, digest)
-                    keep.add(File(paths.root, prefix + path).path)
-                    val prev = old?.files?.get(path)
-                    val g = guestFile(paths, gp)
-                    val same = if (old != null) prev != null && prev.size == node.size && prev.sha1 == hex
-                        else g.isFile && g.length() == node.size && runCatching { sha1(g.readBytes()) == hex }.getOrDefault(false)
-                    if (same) tmp.delete()
-                    else {
-                        val pk = parkedFile(paths, gp)
-                        val dest = if (!exists(g) && pk.isFile) pk else g
-                        staged.add(Staged(tmp, dest, node.perm, dest.canExecute()))
-                        staged.addAll(sidecarCopies(paths, gp, tmp, node.perm, dest) { File(staging, "${step.partition}-b${n++}") })
-                        if (prev != null || g.isFile) patched++ else added++
-                    }
-                }
-            }
-            cap.finish(newLayout)
-        }
-        image.delete()
-        val deletes = ArrayList<Pair<String, Boolean>>()
-        if (old != null) {
-            for (f in old.files.keys) if (f !in present) deletes.add("/${old.prefix}$f" to false)
-            for (l in old.links.keys) if (l !in present) deletes.add("/${old.prefix}$l" to false)
-        } else {
-            // no record of the old partition: what the new image does not have goes (a system-as-root image only owns /system of the tree)
-            val top = if (prefix.isEmpty()) File(paths.root, "system") else File(paths.root, prefix.trimEnd('/'))
-            for (f in staleFiles(paths.root, top, keep)) deletes.add("/" + f.path.removePrefix(paths.root.path).trimStart('/') to false)
-        }
-        return BlockSync(step.partition, staged, deletes, links, dirs, newLayout, lf, patched, added, emptyList())
     }
 
     /**
@@ -1773,7 +1629,7 @@ object DeltaOta {
                 PayloadOta.verifyFile(file, props)
                 PayloadOta.readManifest(file)
             } catch (e: PayloadException) { throw OtaException(e.message ?: "the payload cannot be read") }
-            // a full payload only writes new data (no old image needed): payloadSync compares the new image with the VM's files
+            if (!m.incremental) throw OtaException("this is a full OTA, not an update on top of a build")
             val parts = m.partitions.filter { PAYLOAD_PARTITION.matches(it.name) }
                 .map { PartTarget(it.name, PartitionChoice.mountOf(it.name)) }
                 .filter { File(paths.root, it.mount).isDirectory }
@@ -2060,11 +1916,82 @@ object DeltaOta {
         }
     }
 
+    /** What a full OTA leaves as the VM has it: its data, the memory card, the device nodes (everything else in the tree is the firmware). */
+    private val KEEP_IN_ROOT = setOf("data", "cache", "dev", "proc", "sys", "mnt", "storage", "sdcard", "dhd.owners", "dhd.owners.seeded")
+
+    /** The files of the VM folder that describe the firmware (kept settings flags such as "glmode" are not among them). */
+    private fun firmwareFiles(): List<String> =
+        listOf("boot.img", "recovery", "props.base", "boot-rootfs.sqfs", StockImage.NAME, SquashLayout.NAME) + SystemLayout.ALL_NAMES
+
+    /**
+     * A FULL OTA: nothing in it depends on the build the VM is at, so its updater-script is not run (and the commands it uses do
+     * not matter). The package goes through the importer like any firmware (system.new.dat, payload.bin, a system/ folder with
+     * boot.img ...: the same unpacking, ramdisk, fixes and analysis), into a scratch machine, and the firmware side of that machine
+     * replaces this VM's: every top-level entry of the tree except [KEEP_IN_ROOT], and the firmware files of the VM folder
+     * ([firmwareFiles]: boot image, recovery, layouts of the new image, property template). The data, the apps and the memory card stay, so
+     * this is an upgrade and not a reset. The old entries are moved aside first and put back if anything fails.
+     */
+    private fun installFull(ctx: Context, id: String, prep: Prepared, old: GuestImage, paths: VmPaths, progress: (Msg) -> Unit): Result {
+        progress(Msg("Importing the OTA", 0))
+        val importer = app.aemu.importer.Importer(ctx, { text, _ -> progress(Msg(text, 0)) }) { android.util.Log.i("aemu-ota", it) }
+        val fresh = importer.import(Uri.fromFile(prep.zip), prep.zip.name)
+        val scratch = VmPaths(ctx, fresh.id)
+        val aside = File(paths.dir, "ota-full-old")
+        val notes = ArrayList<Msg>()
+        val undo = ArrayList<() -> Unit>()
+        var done = false
+        try {
+            ImageStore.wipe(aside)
+            if (!aside.mkdirs()) throw OtaException("cannot create a working folder", R.string.ota_cannot_create_a_working_folder)
+            progress(Msg("Applying changes", R.string.ota_applying_changes))
+            fun swap(from: File, to: File, backup: File) {
+                val had = runCatching { Os.lstat(to.path) }.isSuccess
+                if (had) { Os.rename(to.path, backup.path); undo.add { runCatching { Os.rename(backup.path, to.path) } } }
+                if (runCatching { Os.lstat(from.path) }.isSuccess) {
+                    Os.rename(from.path, to.path)
+                    undo.add { runCatching { Os.rename(to.path, from.path) } }
+                }
+            }
+            // the tree
+            val names = (paths.root.list().orEmpty().toSet() + scratch.root.list().orEmpty().toSet()) - KEEP_IN_ROOT
+            val treeAside = File(aside, "root").apply { mkdirs() }
+            for (n in names.sorted()) swap(File(scratch.root, n), File(paths.root, n), File(treeAside, n))
+            // the firmware files of the VM folder
+            val fileAside = File(aside, "files").apply { mkdirs() }
+            for (n in firmwareFiles()) swap(File(scratch.dir, n), File(paths.dir, n), File(fileAside, n))
+            done = true
+        } catch (t: Throwable) {
+            if (!done) undo.asReversed().forEach { it() }
+            ImageStore.delete(ctx, fresh.id)
+            if (t is OtaException) throw t
+            throw OtaException(t.message ?: t.javaClass.simpleName)
+        }
+        // the files are in place
+        ImageStore.delete(ctx, fresh.id)
+        ImageStore.wipe(aside)
+        File(paths.root, ".aemu-personality").delete()
+        runCatching {
+            val cache = File(paths.root, "data/dalvik-cache")
+            if (cache.isDirectory && !runCatching { OsConstants.S_ISLNK(Os.lstat(cache.path).st_mode) }.getOrDefault(false))
+                cache.listFiles()?.forEach { ImageStore.wipe(it) }
+        }.onFailure { notes.add(Msg("could not clear the dalvik cache: ${it.message}", R.string.ota_could_not_clear_the_dalvik_cache, it.message)) }
+        progress(Msg("Updating the VM profile", R.string.ota_updating_the_vm_profile))
+        // the profile is the new firmware's; what belongs to this VM (name, settings, history) is kept
+        runCatching {
+            ImageStore.save(ctx, fresh.copy(
+                id = id, name = old.name, sourceName = old.sourceName, settings = old.settings, createdAt = old.createdAt, lastBootMs = old.lastBootMs,
+                bootCount = old.bootCount, baseId = old.baseId, sizeBytes = ImageStore.du(paths.dir),
+            ))
+        }.onFailure { notes.add(Msg("the VM profile could not be refreshed: ${it.message}", R.string.ota_the_vm_profile_could_not_be, it.message)) }
+        return Result(prep.fromBuild, prep.toBuild, 0, 0, 0, 0, File(paths.dir, "boot.img").isFile, notes)
+    }
+
     private fun run(ctx: Context, id: String, prep: Prepared, progress: (Msg) -> Unit): Result {
         val old = ImageStore.get(ctx, id) ?: throw OtaException("this VM no longer exists", R.string.ota_this_vm_no_longer_exists)
         val paths = VmPaths(ctx, id)
         checkTree(paths)
         verifyBuild(readBuildProp(paths), prep.meta)
+        if (prep.meta.full) return installFull(ctx, id, prep, old, paths, progress)
 
         val staging = File(paths.dir, "ota-staging")
         ImageStore.wipe(staging)
@@ -2075,7 +2002,6 @@ object DeltaOta {
         val notes = ArrayList<Msg>()
         var patched = 0; var already = 0; var added = 0; var removed = 0; var bootUpdated = false
         var usedBlock = false
-        var fullSystemImage = false
         try {
             ZipFile(prep.zip).use { zip ->
                 progress(Msg("Reading the OTA", R.string.ota_reading_the_ota))
@@ -2139,11 +2065,10 @@ object DeltaOta {
                 // ---- a block-based OTA: rebuild the stock image, run the transfer list on it, compare the result with the tree
                 val blocks = when {
                     payload != null -> payloadUpdates(ctx, paths, prep, payload, staging, progress, notes)
-                    plan.blocks.isNotEmpty() -> blockUpdates(paths, zip, plan, staging, progress, prep.meta.full)
+                    plan.blocks.isNotEmpty() -> blockUpdates(paths, zip, plan, staging, progress)
                     else -> emptyList()
                 }
                 usedBlock = plan.blocks.isNotEmpty() || payload != null
-                fullSystemImage = prep.meta.full && blocks.any { it.partition == "system" && it.layout != null }
 
                 // ---- patch into the staging folder
                 val staged = ArrayList<Staged>()
@@ -2247,24 +2172,8 @@ object DeltaOta {
                     }
                 }
 
-                // format() of a partition (a full file-based OTA): the sidecar originals follow the new files, and what none of the
-                // new files replaces goes
-                val wiped = ArrayList<File>()
-                if (plan.wipes.isNotEmpty()) {
-                    for (f in fresh.toList()) {
-                        val gp = "/" + f.dest.path.removePrefix(paths.root.path).trimStart('/')
-                        fresh.addAll(sidecarCopies(paths, gp, f.file, f.mode, f.dest) { File(staging, "x${x++}") })
-                    }
-                    val keep = HashSet<String>()
-                    for (f in fresh) keep.add(f.dest.path)
-                    for (f in staged) keep.add(f.dest.path)
-                    for ((_, link) in plan.links) keep.add(guestFile(paths, link).path)
-                    for (mount in plan.wipes) wiped.addAll(staleFiles(paths.root, guestFile(paths, mount), keep))
-                }
-
                 // ---- swap in, in the order of the script
                 progress(Msg("Applying changes", R.string.ota_applying_changes))
-                for (f in wiped) { txn.stash(f); removed++ }
                 for ((p, recursive) in plan.deletes + blocks.flatMap { it.deletes }) {
                     val f = guestFile(paths, p)
                     val isDir = f.isDirectory && !runCatching { OsConstants.S_ISLNK(Os.lstat(f.path).st_mode) }.getOrDefault(false)
@@ -2320,8 +2229,6 @@ object DeltaOta {
         // ---- the files are in place: caches and the image profile follow the new build
         // a file-based OTA changes the tree: the recorded layout of the old image no longer describes it
         if (!usedBlock) runCatching { SystemLayout.ALL_NAMES.forEach { File(paths.dir, it).delete() }; StockImage.file(paths.dir).delete(); SquashLayout.file(paths.dir).delete() }
-        // a full block OTA wrote a new ext4 system: the kept SquashFS image of the old one is not the system any more
-        if (fullSystemImage) runCatching { StockImage.file(paths.dir).delete(); SquashLayout.file(paths.dir).delete() }
         progress(Msg("Updating the VM profile", R.string.ota_updating_the_vm_profile))
         // personalityNoop() runs once per image; the stock libc and binaries need it again
         File(paths.root, ".aemu-personality").delete()

@@ -576,4 +576,6 @@
     <string name="nav_hide">Sembunyikan bilah tombol Android</string>
     <string name="vs_gl_trace">Catat panggilan GL (untuk laporan bug)</string>
     <string name="vs_gl_trace_sub">Menyimpan 16.000 panggilan jembatan GPU terakhir di memori beserta galat GL dan status setiap gambar, lalu menambahkannya ke ekspor log sebagai gl-trace.txt. Sedikit memperlambat penggambaran, jadi biasanya biarkan mati. Buka layar yang salah gambar lalu ekspor log. Berlaku pada boot berikutnya.</string>
+    <string name="vs_folder_share">Berbagi folder</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

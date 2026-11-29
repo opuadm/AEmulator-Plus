@@ -34,6 +34,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
@@ -92,7 +93,11 @@ import app.aemu.R
 import app.aemu.core.DeviceSkin
 import app.aemu.core.GlyphSet
 import app.aemu.core.NavButton
+import app.aemu.core.PadGroup
+import app.aemu.core.SkinAction
 import app.aemu.core.SkinKey
+import app.aemu.core.SkinMode
+import app.aemu.core.SkinPads
 import app.aemu.core.SkinPoint
 import app.aemu.core.SkinRect
 import app.aemu.core.VmTheme
@@ -133,7 +138,13 @@ private fun detectScreen(bitmap: Bitmap): SkinRect? {
 @Composable
 internal fun ThemeEditor(initial: VmTheme, onCancel: () -> Unit, onSave: (VmTheme) -> Unit) {
     val ctx = LocalContext.current
-    var t by remember { mutableStateOf(initial) }
+    // The theme being edited wears one look at a time (the screen, keys, LED... of one display mode); the other look waits in [stash].
+    var t by remember { mutableStateOf(initial.copy(skinAlt = null)) }
+    var stash by remember { mutableStateOf(initial.skinAlt) }
+    var hasAlt by remember { mutableStateOf(initial.skinAlt != null) }
+    var mode by remember { mutableIntStateOf(0) }
+    // the tutorial opens by itself the first time the editor is used; the ? in the corner opens it again
+    var help by remember { mutableStateOf(!app.aemu.AppPrefs.skinHelpSeen(ctx)) }
     var selected by remember { mutableIntStateOf(-1) }     // -1 = the screen, -2 = the LED, else index in skinKeys
     var menu by remember { mutableStateOf(false) }
     var style by remember { mutableStateOf(false) }
@@ -141,6 +152,29 @@ internal fun ThemeEditor(initial: VmTheme, onCancel: () -> Unit, onSave: (VmThem
     var addKey by remember { mutableStateOf(false) }
     val bitmap = remember(t.frameImage) { decode(VmThemes.imageFile(ctx, t)?.path, 1440) }
     val image = remember(bitmap) { bitmap?.asImageBitmap() }
+
+    /** Edit the other display mode: the look on show goes aside, the waiting one is put on. */
+    fun switchMode() {
+        val now = t.look()
+        t = t.withLook(stash ?: SkinMode())
+        stash = now
+        mode = 1 - mode
+        selected = -1
+    }
+
+    fun removeAlt() {
+        if (mode == 1) t = t.withLook(stash ?: SkinMode())   // back to the first look
+        stash = null; hasAlt = false; mode = 0; selected = -1
+    }
+
+    /** The theme to save: the first look in the usual fields, the second (when it has a picture and a screen) as [VmTheme.skinAlt]. */
+    fun result(): VmTheme {
+        val shown = t.look()
+        val first = if (mode == 0) shown else stash ?: SkinMode()
+        val second = if (mode == 0) stash else shown
+        return t.withLook(first).copy(name = VmTheme.cleanName(t.name).ifBlank { ctx.getString(R.string.th_new_name) },
+            skinAlt = if (hasAlt) second?.takeIf { it.isSkin } else null).withLed()
+    }
 
     fun findScreen(announce: Boolean) {
         val b = bitmap ?: return
@@ -177,7 +211,8 @@ internal fun ThemeEditor(initial: VmTheme, onCancel: () -> Unit, onSave: (VmThem
                     IconButton(onClick = onCancel) { Icon(Icons.Rounded.Close, stringResource(R.string.cancel), tint = Color.White) }
                     Text(stringResource(R.string.th_editor), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f),
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                    TextButton(onClick = { onSave(t.copy(name = VmTheme.cleanName(t.name).ifBlank { ctx.getString(R.string.th_new_name) }).withLed()) }) {
+                    IconButton(onClick = { help = true }) { Icon(Icons.Rounded.HelpOutline, stringResource(R.string.sk_help), tint = Color.White) }
+                    TextButton(onClick = { onSave(result()) }) {
                         Text(stringResource(R.string.save), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp)
                     }
                 }
@@ -191,6 +226,11 @@ internal fun ThemeEditor(initial: VmTheme, onCancel: () -> Unit, onSave: (VmThem
                     }
                 }
 
+                if (hasAlt) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    FilterChip(selected = mode == 0, onClick = { if (mode != 0) switchMode() }, label = { Text(stringResource(R.string.sk_mode_n, 1)) })
+                    FilterChip(selected = mode == 1, onClick = { if (mode != 1) switchMode() }, label = { Text(stringResource(R.string.sk_mode_n, 2)) })
+                }
                 if (t.isSkin) Text(stringResource(R.string.sk_hint), style = MaterialTheme.typography.bodySmall, color = Color(0xFFBDBDBD),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
 
@@ -215,11 +255,15 @@ internal fun ThemeEditor(initial: VmTheme, onCancel: () -> Unit, onSave: (VmThem
                                         if (selected >= 0) DropdownMenuItem(text = { Text(stringResource(R.string.sk_remove_key)) }, onClick = {
                                             menu = false; t = t.copy(skinKeys = t.skinKeys.filterIndexed { i, _ -> i != selected }); selected = -1
                                         })
+                                        if (!hasAlt && mode == 0) DropdownMenuItem(text = { Text(stringResource(R.string.sk_mode_add)) }, onClick = {
+                                            menu = false; hasAlt = true; stash = SkinMode(); switchMode()
+                                        })
                                         DropdownMenuItem(text = { Text(stringResource(R.string.sk_reset_screen)) },
                                             onClick = { menu = false; t = t.copy(skinScreen = SkinRect.DEFAULT_SCREEN); selected = -1 })
                                         DropdownMenuItem(text = { Text(stringResource(R.string.sk_reset_led)) },
                                             onClick = { menu = false; t = t.copy(skinLed = t.skinScreen?.let(SkinPoint::aboveScreen)); selected = -2 })
                                     }
+                                    if (hasAlt) DropdownMenuItem(text = { Text(stringResource(R.string.sk_mode_remove)) }, onClick = { menu = false; removeAlt() })
                                     if (t.frameImage != null) DropdownMenuItem(text = { Text(stringResource(R.string.sk_remove_png)) }, onClick = {
                                         menu = false; t = t.copy(frameImage = null, skinScreen = null, skinKeys = emptyList(), skinLed = null); selected = -1
                                     })
@@ -234,6 +278,7 @@ internal fun ThemeEditor(initial: VmTheme, onCancel: () -> Unit, onSave: (VmThem
         }
     }
 
+    if (help) SkinHelpDialog { help = false; app.aemu.AppPrefs.setSkinHelpSeen(ctx) }
     if (style) StyleSheet(t, initial, onChange = { t = it }, onDismiss = { style = false })
     if (resolution) ResolutionDialog(t.skinWidth, t.skinHeight, t.skinDensity, t.name, onDismiss = { resolution = false }) { w, h, dpi ->
         resolution = false
@@ -242,14 +287,42 @@ internal fun ThemeEditor(initial: VmTheme, onCancel: () -> Unit, onSave: (VmThem
         t = t.copy(skinWidth = w, skinHeight = h, skinDensity = dpi,
             skinScreen = if (screen != null && b != null && w > 0) DeviceSkin.withAspect(screen, w, h, b.width, b.height) else screen)
     }
-    if (addKey) AddKeyDialog(onDismiss = { addKey = false }) { button ->
+    if (addKey) AddKeyDialog(canMode = hasAlt, onDismiss = { addKey = false }) { action ->
         addKey = false
         val s = t.skinScreen ?: SkinRect.DEFAULT_SCREEN
         // a new key starts just below the screen, centred; the user drags it onto the drawn button
         val top = (s.b + 0.02f).coerceAtMost(0.9f)
-        t = t.copy(skinKeys = t.skinKeys + SkinKey(button, SkinRect(0.42f, top, 0.58f, (top + 0.06f).coerceAtMost(1f))))
+        t = t.copy(skinKeys = (t.skinKeys + SkinKey(action, SkinRect(0.42f, top, 0.58f, (top + 0.06f).coerceAtMost(1f)))).take(VmTheme.MAX_KEYS))
         selected = t.skinKeys.lastIndex
     }
+}
+
+/** The editor's mini-tutorial: a few short pages, Next / Back, Done on the last one. */
+@Composable
+private fun SkinHelpDialog(onDismiss: () -> Unit) {
+    val pages = listOf(
+        R.string.sk_help_1_t to R.string.sk_help_1,
+        R.string.sk_help_2_t to R.string.sk_help_2,
+        R.string.sk_help_3_t to R.string.sk_help_3,
+        R.string.sk_help_4_t to R.string.sk_help_4,
+        R.string.sk_help_5_t to R.string.sk_help_5,
+        R.string.sk_help_6_t to R.string.sk_help_6,
+    )
+    var page by remember { mutableIntStateOf(0) }
+    val last = page == pages.lastIndex
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(pages[page].first)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(stringResource(pages[page].second), style = MaterialTheme.typography.bodyLarge)
+                Text(stringResource(R.string.sk_help_page, page + 1, pages.size), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 12.dp))
+            }
+        },
+        confirmButton = { TextButton(onClick = { if (last) onDismiss() else page++ }) { Text(stringResource(if (last) R.string.sk_help_done else R.string.sk_help_next)) } },
+        dismissButton = { TextButton(onClick = { if (page == 0) onDismiss() else page-- }) { Text(stringResource(if (page == 0) R.string.sk_help_skip else R.string.sk_keys_back)) } },
+    )
 }
 
 private enum class Grab { MOVE, TL, TR, BL, BR }
@@ -263,7 +336,17 @@ private fun SkinCanvas(image: ImageBitmap, t: VmTheme, selected: Int, onSelect: 
     val primary = MaterialTheme.colorScheme.primary
     val keyColor = Color(0xFFFFC107)
     val handle = with(LocalDensity.current) { 28.dp.toPx() }
-    val keyNames = SKIN_KEYS.associateWith { stringResource(it.labelRes()) }
+    val navNames = SKIN_KEYS.associateWith { stringResource(it.labelRes()) }
+    val spenName = stringResource(R.string.sk_key_spen_short)
+    val spenButtonName = stringResource(R.string.sk_key_spen_button_short)
+    val modeName = stringResource(R.string.sk_key_mode_short)
+    fun nameOf(a: SkinAction): String = when (a) {
+        is SkinAction.Nav -> navNames[a.button] ?: a.button.id
+        is SkinAction.Pad -> SkinPads.label(a.group, a.code)
+        SkinAction.SPen -> spenName
+        SkinAction.SPenButton -> spenButtonName
+        SkinAction.Mode -> modeName
+    }
     val ledName = stringResource(R.string.sk_led)
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         val ratio = image.width.toFloat() / image.height
@@ -352,7 +435,7 @@ private fun SkinCanvas(image: ImageBitmap, t: VmTheme, selected: Int, onSelect: 
                     val (ko, ks) = rect(k.area)
                     drawRect(keyColor.copy(alpha = if (i == sel) 0.35f else 0.18f), ko, ks)
                     drawRect(keyColor, ko, ks, style = Stroke(2.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 6f))))
-                    val kt = measurer.measure(keyNames[k.button] ?: k.button.id, TextStyle(color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold))
+                    val kt = measurer.measure(nameOf(k.action), TextStyle(color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold))
                     drawText(kt, topLeft = Offset(ko.x + (ks.width - kt.size.width) / 2, ko.y + (ks.height - kt.size.height) / 2))
                 }
                 // corner dots of the selected area
@@ -423,7 +506,7 @@ private fun StyleSheet(t: VmTheme, initial: VmTheme, onChange: (VmTheme) -> Unit
             OutlinedTextField(value = t.name, onValueChange = { onChange(t.copy(name = it.take(VmTheme.NAME_MAX))) },
                 label = { Text(stringResource(R.string.name)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
             MiniBar(t, Modifier.fillMaxWidth().padding(top = 12.dp), pressedKey = NavButton.HOME)
-            if (t.isSkin && t.skinKeys.isNotEmpty()) Text(stringResource(R.string.sk_bar_hidden), style = MaterialTheme.typography.bodySmall,
+            if (t.isSkin && t.skinKeys.any { it.action is SkinAction.Nav }) Text(stringResource(R.string.sk_bar_hidden), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
 
             ThemeLabel(R.string.th_glyphs)
@@ -535,19 +618,43 @@ private fun ResolutionDialog(width: Int, height: Int, density: Int, name: String
 }
 
 @Composable
-private fun AddKeyDialog(onDismiss: () -> Unit, onPick: (NavButton) -> Unit) {
+private fun AddKeyDialog(canMode: Boolean, onDismiss: () -> Unit, onPick: (SkinAction) -> Unit) {
+    var group by remember { mutableStateOf<PadGroup?>(null) }
+    val g = group
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.sk_add_key)) },
+        title = { Text(stringResource(if (g == null) R.string.sk_add_key else padGroupLabel(g))) },
         text = {
-            Column {
-                Text(stringResource(R.string.sk_add_key_sub), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(bottom = 8.dp))
-                for (b in SKIN_KEYS) Text(stringResource(b.labelRes()), style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onPick(b) }.padding(12.dp))
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (g == null) {
+                    Text(stringResource(R.string.sk_add_key_sub), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(bottom = 8.dp))
+                    for (b in SKIN_KEYS) PickRow(stringResource(b.labelRes())) { onPick(SkinAction.Nav(b)) }
+                    for (grp in PadGroup.entries) PickRow(stringResource(padGroupLabel(grp))) { group = grp }
+                    PickRow(stringResource(R.string.sk_key_spen)) { onPick(SkinAction.SPen) }
+                    PickRow(stringResource(R.string.sk_key_spen_button)) { onPick(SkinAction.SPenButton) }
+                    if (canMode) PickRow(stringResource(R.string.sk_key_mode)) { onPick(SkinAction.Mode) }
+                } else {
+                    Text(stringResource(R.string.sk_pad_sub), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(bottom = 8.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (k in SkinPads.keys(g)) OutlinedButton(onClick = { onPick(SkinAction.Pad(g, k.code)) }) { Text(k.label) }
+                    }
+                }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+        confirmButton = { TextButton(onClick = { if (g != null) group = null else onDismiss() }) { Text(stringResource(if (g != null) R.string.sk_keys_back else R.string.cancel)) } },
     )
+}
+
+@Composable
+private fun PickRow(text: String, onClick: () -> Unit) {
+    Text(text, style = MaterialTheme.typography.bodyLarge,
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(12.dp))
+}
+
+private fun padGroupLabel(g: PadGroup) = when (g) {
+    PadGroup.KEYBOARD -> R.string.sk_keys_keyboard
+    PadGroup.KEYPAD -> R.string.sk_keys_keypad
+    PadGroup.GAMEPAD -> R.string.sk_keys_gamepad
 }
 
 private fun cutoutLabel(c: app.aemu.core.SkinCutout) = when (c) {

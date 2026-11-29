@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Mouse and keyboard as two input methods; skins with keyboard/keypad/gamepad/S-Pen keys and a second display mode. Other languages fall back to these until translated. -->
+<resources>
+    <string name="vi_mouse">Mouse</string>
+    <string name="vi_mouse_sub">An emulated touchpad replaces the touch screen: the screen becomes the mouse pad. Applies at the next full boot.</string>
+    <string name="vi_keyboard_sub">An emulated hardware keyboard and a keyboard button (or the keys a skin draws). Touch and mouse stay as they are. Applies at the next full boot.</string>
+
+    <string name="sk_mode_n">Mode %1$d</string>
+    <string name="sk_mode_add">Add a second display mode</string>
+    <string name="sk_mode_remove">Remove the second display mode</string>
+    <string name="sk_key_mode">Switch display mode</string>
+    <string name="sk_key_mode_short">Mode</string>
+    <string name="sk_key_spen">S-Pen switch</string>
+    <string name="sk_key_spen_short">S-Pen</string>
+    <string name="sk_key_spen_button">S-Pen side button</string>
+    <string name="sk_key_spen_button_short">Pen btn</string>
+    <string name="sk_keys_keyboard">Keyboard keys</string>
+    <string name="sk_keys_keypad">Keypad keys</string>
+    <string name="sk_keys_gamepad">Gamepad keys (Xperia Play)</string>
+    <string name="sk_keys_back">Back</string>
+    <string name="sk_pad_sub">Pick a key, then drag the yellow box onto it in the picture. It works while that input method is on in the machine\'s settings; its window does not open.</string>
+</resources>

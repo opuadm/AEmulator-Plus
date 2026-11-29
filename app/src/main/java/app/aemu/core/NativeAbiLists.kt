@@ -31,6 +31,18 @@ internal object NativeAbiLists {
         GuestArch.X86 -> Lists("x86", "", "x86")
     }
 
+    /**
+     * Added 2026-11-28: ro.dalvik.vm.isa.<isa> properties for an ISA the guest runs through a translator. Android 16+
+     * (PackageAbiHelperImpl, flag force_multi_arch_native_libs_match, fixed read-only) makes a multiArch app that targets
+     * API 35+ carry libs for EVERY natively supported ABI; "natively supported" leaves out the ISAs that have this property.
+     * The 32-bit ARM side of the native engine runs in qemu-arm, so it is not native. Without the property the stock WebView
+     * (arm64-only, a compressed stub) failed to install ("The multiArch app's native libs don't support all the natively
+     * supported ABIs"), the stub stayed disabled and every app that touches WebView (Aurora Store login) died with
+     * "No WebView installed". The value is the ISA itself: nothing else reads the property on 16+ and dexopt keeps compiling for arm.
+     */
+    fun translatedIsaProps(arch: GuestArch, has32: Boolean, api: Int): Map<String, String> =
+        if (arch == GuestArch.ARM && has32 && api >= 35) mapOf("ro.dalvik.vm.isa.arm" to "arm") else emptyMap()
+
     /** The 32-bit list of a pure 32-bit tree when the firmware names no ABI it could be taken from. */
     fun pure32Fallback(arch: GuestArch): String = if (arch == GuestArch.X86) "x86" else "armeabi-v7a,armeabi"
 

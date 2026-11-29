@@ -584,4 +584,6 @@
     <string name="nav_hide">Android বাটন বার লুকান</string>
     <string name="vs_gl_trace">GL কল রেকর্ড করুন (বাগ রিপোর্টের জন্য)</string>
     <string name="vs_gl_trace_sub">GPU ব্রিজের শেষ 16,000 কল GL ত্রুটি ও প্রতিটি ড্রয়িংয়ের অবস্থাসহ মেমোরিতে রাখে এবং সেগুলো লগ এক্সপোর্টে gl-trace.txt হিসেবে যোগ করে। ড্রয়িং কিছুটা ধীর করে, তাই সাধারণত বন্ধ রাখুন। যে স্ক্রিন ভুল আঁকে সেটি খুলুন, তারপর লগ এক্সপোর্ট করুন। পরের স্টার্টে কার্যকর হবে।</string>
+    <string name="vs_folder_share">ফোল্ডার শেয়ারিং</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

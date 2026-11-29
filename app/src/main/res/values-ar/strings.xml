@@ -576,4 +576,6 @@
     <string name="nav_hide">إخفاء شريط أزرار أندرويد</string>
     <string name="vs_gl_trace">تسجيل نداءات GL (لتقارير الأخطاء)</string>
     <string name="vs_gl_trace_sub">يحتفظ في الذاكرة بآخر 16,000 نداء لجسر GPU مع خطأ GL وحالة كل رسم، ويضيفها إلى تصدير السجلات باسم gl-trace.txt. يبطئ الرسم قليلاً، لذا اتركه مغلقاً عادة. افتح الشاشة التي تُرسم بشكل خاطئ ثم صدّر السجلات. يسري عند التشغيل التالي.</string>
+    <string name="vs_folder_share">مشاركة المجلد</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

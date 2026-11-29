@@ -586,4 +586,6 @@
     <string name="nav_hide">הסתרת סרגל הכפתורים של אנדרואיד</string>
     <string name="vs_gl_trace">תיעוד קריאות GL (לדוחות שגיאה)</string>
     <string name="vs_gl_trace_sub">שומר בזיכרון את 16,000 הקריאות האחרונות לגשר ה-GPU עם שגיאת ה-GL ומצב כל ציור, ומוסיף אותן לייצוא היומנים כקובץ gl-trace.txt. מאט מעט את הציור, לכן בדרך כלל השאר אותו כבוי. פתח את המסך שמצויר לא נכון ואז ייצא את היומנים. נכנס לתוקף בהפעלה הבאה.</string>
+    <string name="vs_folder_share">שיתוף תיקייה</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

@@ -36,3 +36,16 @@ enter_guest:
 	mov x29, #0
 	mov x30, #0
 	br x16
+
+// void on_stack(int sig, void *info, void *uc, long idx, void *top, void (*fn)(int, void *, void *, long))
+// Calls fn(sig, info, uc, idx) with sp = top (16-aligned) and comes back to the caller's stack. x0-x3 pass through.
+	.globl on_stack
+	.type on_stack,%function
+on_stack:
+	stp x29, x30, [sp, #-16]!
+	mov x29, sp
+	mov sp, x4
+	blr x5
+	mov sp, x29
+	ldp x29, x30, [sp], #16
+	ret

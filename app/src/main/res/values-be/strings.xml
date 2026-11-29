@@ -588,4 +588,6 @@
     <string name="nav_hide">Схаваць панэль кнопак Android</string>
     <string name="vs_gl_trace">Запісваць выклікі GL (для справаздач аб памылках)</string>
     <string name="vs_gl_trace_sub">Трымае ў памяці апошнія 16 000 выклікаў GPU-моста разам з памылкай GL і станам кожнай мальвы і дадае іх у экспарт журнала як gl-trace.txt. Трохі запавольвае маляванне, таму звычайна трымайце выключаным. Адкрыйце экран, які малюецца няправільна, потым экспартуйце журналы. Ужываецца пры наступным запуску.</string>
+    <string name="vs_folder_share">Агульны доступ да папкі</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>

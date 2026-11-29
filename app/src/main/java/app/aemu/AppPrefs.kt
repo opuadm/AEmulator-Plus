@@ -88,6 +88,10 @@ object AppPrefs {
     const val THEME_LIGHT = 1
     const val THEME_DARK = 2
 
+    /** The skin editor's mini-tutorial opens by itself the first time only. */
+    fun skinHelpSeen(ctx: Context): Boolean = sp(ctx).getBoolean("skin_help_seen", false)
+    fun setSkinHelpSeen(ctx: Context) { sp(ctx).edit().putBoolean("skin_help_seen", true).apply() }
+
     private fun sp(ctx: Context) = ctx.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
     fun prefs(ctx: Context) = sp(ctx)
@@ -198,7 +202,8 @@ object AppPrefs {
             trackball = p.getBoolean("def_trackball", false),
             trackballDpad = p.getBoolean("def_trackball_dpad", false),
             trackballStepDp = p.getInt("def_trackball_step", 18).coerceIn(4, 48),
-            mouseKeyboard = p.getBoolean("def_mouse_keyboard", false),
+            mouse = p.getBoolean("def_mouse", p.getBoolean("def_mouse_keyboard", false)),
+            keyboard = p.getBoolean("def_keyboard", p.getBoolean("def_mouse_keyboard", false)),
             keypad = p.getBoolean("def_keypad", false),
             spen = p.getBoolean("def_spen", false),
             keepScreenOn = p.getBoolean("def_awake", d.keepScreenOn),
@@ -211,7 +216,7 @@ object AppPrefs {
         .putBoolean("def_nav", s.showNavBar).putBoolean("def_awake", s.keepScreenOn).putBoolean("def_led", s.showLed)
         .putString("def_nav_buttons", s.navButtons).putBoolean("def_trackball", s.trackball)
         .putBoolean("def_trackball_dpad", s.trackballDpad).putInt("def_trackball_step", s.trackballStepDp)
-        .putBoolean("def_mouse_keyboard", s.mouseKeyboard).putBoolean("def_keypad", s.keypad).putBoolean("def_spen", s.spen).apply()
+        .putBoolean("def_mouse", s.mouse).putBoolean("def_keyboard", s.keyboard).putBoolean("def_keypad", s.keypad).putBoolean("def_spen", s.spen).apply()
 
     /** Контекст с выбранным языком — для attachBaseContext каждой активности. */
     /**

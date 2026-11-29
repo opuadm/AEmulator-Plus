@@ -62,7 +62,7 @@ static void dispatch(unsigned op, const uint8_t *p, uint32_t len) {
     case 57: { GLuint program = (GLuint)rd32(&p); uint32_t name_n; const GLchar * name = (const GLchar *)rdblob(&p, &name_n); GLint r = glGetAttribLocation(program, name);  reply32((uint32_t)r); break; }
     case 58: { GLenum pname = (GLenum)rd32(&p); uint32_t data_n = (uint32_t)((aemu_get_count(pname)) > 0 ? (aemu_get_count(pname)) : 0); GLboolean * data = (GLboolean *)scratch(data_n); glGetBooleanv(pname, data); reply(data, data_n); break; }
     case 59: { GLenum target = (GLenum)rd32(&p); GLenum pname = (GLenum)rd32(&p); uint32_t params_n = (uint32_t)((4) > 0 ? (4) : 0); GLint * params = (GLint *)scratch(params_n); glGetBufferParameteriv(target, pname, params); reply(params, params_n); break; }
-    case 60: {  GLenum r = glGetError();  reply32((uint32_t)r); break; }
+    case 60: {  GLenum r = h_glGetError();  reply32((uint32_t)r); break; }
     case 61: { GLenum pname = (GLenum)rd32(&p); uint32_t data_n = (uint32_t)((aemu_get_count(pname) * 4) > 0 ? (aemu_get_count(pname) * 4) : 0); GLfloat * data = (GLfloat *)scratch(data_n); glGetFloatv(pname, data); reply(data, data_n); break; }
     case 62: { GLenum target = (GLenum)rd32(&p); GLenum attachment = (GLenum)rd32(&p); GLenum pname = (GLenum)rd32(&p); uint32_t params_n = (uint32_t)((4) > 0 ? (4) : 0); GLint * params = (GLint *)scratch(params_n); glGetFramebufferAttachmentParameteriv(target, attachment, pname, params); reply(params, params_n); break; }
     case 63: { GLenum pname = (GLenum)rd32(&p); uint32_t data_n = (uint32_t)((aemu_get_count(pname) * 4) > 0 ? (aemu_get_count(pname) * 4) : 0); GLint * data = (GLint *)scratch(data_n); h_glGetIntegerv(pname, data); reply(data, data_n); break; }

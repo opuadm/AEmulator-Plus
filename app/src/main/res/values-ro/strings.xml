@@ -587,4 +587,6 @@
     <string name="nav_hide">Ascunde bara de butoane Android</string>
     <string name="vs_gl_trace">Înregistrează apelurile GL (pentru rapoarte de erori)</string>
     <string name="vs_gl_trace_sub">Păstrează în memorie ultimele 16 000 de apeluri ale punții GPU, cu eroarea GL și starea fiecărui desen, și le adaugă la exportul jurnalelor ca gl-trace.txt. Încetinește ușor desenarea, deci de obicei lasă-l oprit. Deschide ecranul care se desenează greșit, apoi exportă jurnalele. Se aplică la următoarea pornire.</string>
+    <string name="vs_folder_share">Partajarea folderului</string>
+    <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
 </resources>
