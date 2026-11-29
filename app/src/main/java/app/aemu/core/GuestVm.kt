@@ -234,10 +234,15 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         if (TreeFixer.isMtkAudio(paths.root)) "dev/aemu_pcm" else "dev/eac")
     /** CDMA modem or GSM, decided once per start: the modem and the guest's telephony properties must agree */
     private val cdmaPlan = CdmaMode.plan(img.settings, img.api, paths)
-    val ril = RilStub(paths, ::log, img.settings.imei.ifBlank { VmSettings.DEFAULT_IMEI }, img.api,
+    private fun newRil(sim: SimCard, slot: Int) = RilStub(
+        paths, ::log, img.settings.imei.ifBlank { VmSettings.DEFAULT_IMEI }, img.api,
         VmSettings.cleanBaseband(img.settings.baseband).ifBlank { VmSettings.defaultBaseband(img.api) },
-        img.settings.networkType, img.settings.sim, cdmaPlan.cdma, cdmaPlan.lteOnCdma,
-        modernHal = NetworkType.modernHalAvailable(ctx, img) && !isPure32Tree(paths.root))
+        img.settings.networkType, sim, cdmaPlan.cdma, cdmaPlan.lteOnCdma,
+        modernHal = slot == 0 && NetworkType.modernHalAvailable(ctx, img) && !isPure32Tree(paths.root),
+        slot = slot
+    )
+    val ril = newRil(img.settings.sim, 0)
+    private val secondaryRil = if (img.settings.dualSim && img.api in 19..25) newRil(img.settings.sim2, 1) else null
     // vold speaks the 6.0 volume protocol when the tree is 6.0 inside, whatever API a preview build reports
     val vold = VoldStub(paths, img.sdcardPath, ::log, others = img.volumes, api = BionicProbe.ruleApi(paths.root, img.api), onStorageState = ::setStorageState)
     /** Android 1.0-2.1 take the card state from this property (Settings > Storage shows "unknown" without it) */
@@ -804,7 +809,10 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         // 1. дерево
         val fixer = TreeFixer(ctx, paths, img, ::log)
         fixer.fixup()
-        if (settings.radio && !legacyFw) ril.ensureDataApn()
+        if (settings.radio && !legacyFw) {
+            ril.ensureDataApn()
+            secondaryRil?.ensureDataApn()
+        }
         // Added for AEmulator Plus (2026-11-19): the GPU names of the chip this boot reports, for the qemu engines' GL servers (glUp)
         gpuVendor = fixer.soc.gpuVendor; gpuRenderer = fixer.soc.gpuRenderer; gpuLogged = false
         battery.start()
@@ -1047,10 +1055,26 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         // RuntimeException that SMSDispatcher.handleSendComplete casts to CommandException -> com.android.phone dies).
         if (!s.radio) overrides["ro.radio.noril"] = "true"
         else if (img.api <= 8) overrides["ro.radio.noril"] = ""
+        if (s.radio && (!s.dualSim || secondaryRil != null)) {
+            val dualSim = s.dualSim && secondaryRil != null
+            overrides["persist.radio.multisim.config"] = if (dualSim) "dsds" else ""
+            overrides["ro.multisim.simslotcount"] = if (dualSim) "2" else "1"
+            props.pinned = props.pinned + "persist.radio.multisim.config"
+            if (img.api >= 29) {
+                overrides["ro.telephony.max.active.modems"] = "1"
+                overrides["telephony.active_modems.max_count"] = "1"
+                overrides["ro.telephony.sim.count"] = "1"
+                overrides["ro.telephony.sim_slots.count"] = "1"
+            }
+        }
         if (s.radio && ril.modernHal) overrides["ro.telephony.default_network"] = NetworkType.preferredMode(NetworkType.NR_NSA).toString()
         // CDMA off: lteOnCdmaDevice stays 0 even if a guest init script sets it
         props.pinned = props.pinned + CdmaMode.pinnedProps(cdmaPlan, img.api)
         overrides.putAll(CdmaMode.propOverrides(cdmaPlan, img.api, ril.operatorNumeric, ril.operatorName) { CdmaMode.firmwareProp(paths, it) })
+        if (s.radio && cdmaPlan.firmwareLteOnCdma && !cdmaPlan.cdma) {
+            val mode = NetworkType.preferredMode(ril.networkType).toString()
+            overrides["ro.telephony.default_network"] = if (secondaryRil != null) "$mode,$mode" else mode
+        }
         // Modified for AEmulator Plus (2026-11-10): on 10+ the 64-bit engine ALWAYS gets Skia over GL, with the hardware UI
         // option on or off ("skia" is not a name the Android 17 hwui knows: it falls back to its default, Vulkan), and
         // ro.hwui.use_vulkan=false removes that default. The property is pinned: a firmware's init script or system
@@ -1422,6 +1446,7 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
             else if (cdmaPlan.firmwareLteOnCdma) log("radio: firmware declares LTE on CDMA, CDMA emulation is off in settings: telephony.lteOnCdmaDevice cleared, GSM phone")
             if (img.api >= 26) TreeFixer(ctx, paths, img, ::log).writeRadioHalConfig { ril.halConfig(it) }
             ril.serve()
+            secondaryRil?.serve()
         } else log("radio: emulation disabled in settings")
         vold.serve()
         // 1.0-1.5: the framework talks to mountd, not vold; the real daemon is not started (InitPlan.SKIP)
@@ -4311,7 +4336,7 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
             step("tombstonedTrace") { tombstonedTrace.stop() }
             step("input") { input.stop() }
             step("frames") { frames.stop() }
-            step("ril") { ril.stop() }
+            step("ril") { ril.stop(); secondaryRil?.stop() }
             step("vold") { vold.stop() }
             step("audio") { audio.stop() }
             step("net") { net.stop() }

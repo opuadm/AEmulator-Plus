@@ -40,13 +40,16 @@ class RilStub(
     /** CDMA on an LTE-on-CDMA firmware (voice 1x, data up to LTE, subscription from the SIM) */
     val lteOnCdma: Boolean = false,
     val modernHal: Boolean = false,
+    private val slot: Int = 0,
 ) {
     @Volatile var answered = 0L
         private set
 
-    private val server = UnixServer(paths.socket("rild"), "rild") { c -> serveOne(c) }
+    private val socketName = if (slot == 0) "rild" else "rild${slot + 1}"
+    private val server = UnixServer(paths.socket(socketName), socketName) { c -> serveOne(c) }
+    private val radioStateFile = File(paths.bin, if (slot == 0) "radio-on-state" else "radio-on-state-${slot + 1}")
     /** the SIM as the modem reports it; blank settings resolve to the firmware's APN operator */
-    private val card: SimCards.Resolved by lazy { SimCards.resolve(sim, SimApns.automaticOperator(paths.root)) }
+    private val card: SimCards.Resolved by lazy { SimCards.resolve(sim, SimApns.automaticOperator(paths.root), slot) }
     private val operator: Pair<String, String> get() = card.mcc to card.mnc
     private val simFiles: LegacySimIo.Files by lazy {
         LegacySimIo.Files(SimCards.efIccid(card.iccid), SimCards.efSpn(card.operator), SimCards.efMsisdn(card.number), SimCards.efAd(card.mnc))
@@ -167,10 +170,13 @@ class RilStub(
     }
 
     fun serve(): Boolean {
-        if (api >= 26) halServer.start(log)
+        if (slot == 0 && api >= 26) halServer.start(log)
         return server.start(log)
     }
-    fun stop() { halServer.stop(); server.stop() }
+    fun stop() {
+        if (slot == 0) halServer.stop()
+        server.stop()
+    }
 
     /**
      * RIL_RadioState for "radio on". AOSP 4.0+ has ON = 10, but Samsung's 4.0.x RIL.java stops at the 2.3 list and throws
@@ -187,7 +193,7 @@ class RilStub(
      * keeps the connection is remembered in run/radio-on-state.
      */
     private val onStates: IntArray = if (api < 14 || (samsung && api <= 15)) intArrayOf(4, 10, 2) else intArrayOf(10, 4, 2)
-    @Volatile private var onIdx: Int = runCatching { File(paths.bin, "radio-on-state").readText().trim().toInt() }
+    @Volatile private var onIdx: Int = runCatching { radioStateFile.readText().trim().toInt() }
         .getOrNull()?.takeIf { it in onStates.indices } ?: 0
     @Volatile private var onSentAt = 0L
     @Volatile private var onConfirmed = false
@@ -206,7 +212,7 @@ class RilStub(
         if (onConfirmed || onSentAt == 0L) return
         if (System.currentTimeMillis() - onSentAt < 4000) return
         onConfirmed = true
-        runCatching { File(paths.bin, "radio-on-state").writeText(onIdx.toString()) }
+        runCatching { radioStateFile.writeText(onIdx.toString()) }
         log("radio: radio state $radioOnState accepted by telephony")
     }
 
